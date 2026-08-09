@@ -1,10 +1,14 @@
 .DS_Store
 .env
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 __pycache__/
 *.py[cod]
 *.egg-info/
 .coverage
+coverage.xml
+htmlcov/
 build/
 dist/
 secrets/
