@@ -1,0 +1,73 @@
+name: sj-switchsave
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        APP_UID: ${PUID:-1000}
+        APP_GID: ${PGID:-1000}
+    image: ${SJ_SWITCHSAVE_IMAGE:-sj-switchsave:0.1.01}
+    container_name: ${SJ_SWITCHSAVE_CONTAINER_NAME:-sj-switchsave}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "${SJ_SWITCHSAVE_PORT:-8765}:8765"
+    environment:
+      TZ: ${TZ:-UTC}
+      SJ_SWITCHSAVE_COMMON_SWITCH_ROOT: /mnt/saves/common/switch
+      SJ_SWITCHSAVE_JKSV_ROOT: /mnt/saves/jksv
+      SJ_SWITCHSAVE_EMULATOR_ROOT: /mnt/saves/emulator
+      SJ_SWITCHSAVE_STATE_ROOT: /data
+      SJ_SWITCHSAVE_MIN_FREE_BYTES: ${SJ_SWITCHSAVE_MIN_FREE_BYTES:-1073741824}
+      SJ_SWITCHSAVE_SYNC_ENABLED: ${SJ_SWITCHSAVE_SYNC_ENABLED:-true}
+      SJ_SWITCHSAVE_FILE_INTERVAL_SECONDS: ${SJ_SWITCHSAVE_FILE_INTERVAL_SECONDS:-60}
+      SJ_SWITCHSAVE_DEFAULT_PROFILE_ID: ${SJ_SWITCHSAVE_DEFAULT_PROFILE_ID:-switch-default}
+      SJ_SWITCHSAVE_ROMM_DEVICE_NAME: ${SJ_SWITCHSAVE_ROMM_DEVICE_NAME:-SJ SwitchSave}
+      SJ_SWITCHSAVE_WEB_USERNAME: ${SJ_SWITCHSAVE_WEB_USERNAME:-admin}
+      SJ_SWITCHSAVE_WEB_PASSWORD: ${SJ_SWITCHSAVE_WEB_PASSWORD:-}
+      SJ_SWITCHSAVE_WEB_PASSWORD_FILE: ${SJ_SWITCHSAVE_WEB_PASSWORD_FILE:-}
+      ROMM_URL: ${ROMM_URL:-}
+      ROMM_PLATFORM_IDS: ${ROMM_PLATFORM_IDS:-}
+      ROMM_API_TOKEN: ${ROMM_API_TOKEN:-}
+      ROMM_API_TOKEN_FILE: ${ROMM_API_TOKEN_FILE:-}
+      AEROFOIL_URL: ${AEROFOIL_URL:-}
+      AEROFOIL_USERNAME: ${AEROFOIL_USERNAME:-}
+      AEROFOIL_PASSWORD: ${AEROFOIL_PASSWORD:-}
+      AEROFOIL_PASSWORD_FILE: ${AEROFOIL_PASSWORD_FILE:-}
+      AEROFOIL_PROFILE_ID: ${AEROFOIL_PROFILE_ID:-switch-default}
+    volumes:
+      - sj-switchsave-state:/data
+      - "${SJ_SWITCHSAVE_COMMON_SWITCH_HOST_PATH:?Set SJ_SWITCHSAVE_COMMON_SWITCH_HOST_PATH in .env}:/mnt/saves/common/switch"
+      - "${SJ_SWITCHSAVE_JKSV_HOST_PATH:?Set SJ_SWITCHSAVE_JKSV_HOST_PATH in .env}:/mnt/saves/jksv"
+      - "${SJ_SWITCHSAVE_EMULATOR_HOST_PATH:?Set SJ_SWITCHSAVE_EMULATOR_HOST_PATH in .env}:/mnt/saves/emulator"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+
+  aerofoil:
+    profiles: ["bundled-aerofoil"]
+    image: ${AEROFOIL_IMAGE:-luketanti/aerofoil:latest}
+    container_name: ${AEROFOIL_CONTAINER_NAME:-aerofoil}
+    restart: unless-stopped
+    ports:
+      - "${AEROFOIL_PORT:-8465}:8465"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      USER_ADMIN_NAME: ${AEROFOIL_USERNAME:-admin}
+      USER_ADMIN_PASSWORD: ${AEROFOIL_PASSWORD:-}
+      AEROFOIL_SECRET_KEY: ${AEROFOIL_SECRET_KEY:-}
+    volumes:
+      - aerofoil-config:/app/config
+      - aerofoil-data:/app/data
+      - aerofoil-games:/games
+
+volumes:
+  sj-switchsave-state:
+  aerofoil-config:
+  aerofoil-data:
+  aerofoil-games:

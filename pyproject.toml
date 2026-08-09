@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sj-switchsave"
+version = "0.1.01"
+description = "A central Nintendo Switch save bridge for AeroFoil, RomM, and emulator folders"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+authors = [{name = "SJ SwitchSave contributors"}]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.scripts]
+sj-switchsave = "sj_switchsave.app:main"
+
+[tool.setuptools]
+packages = ["sj_switchsave"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
