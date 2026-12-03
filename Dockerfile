@@ -9,7 +9,7 @@ RUN addgroup -S -g "${APP_GID}" sj_switchsave \
     && chown sj_switchsave:sj_switchsave /data
 
 WORKDIR /app
-COPY requirements.txt ./
+COPY LICENSE requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY sj_switchsave/ /app/sj_switchsave/
 
