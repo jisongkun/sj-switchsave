@@ -182,12 +182,29 @@ def inspect_jksv_directory(
     return metadata, metadata_raw, payload
 
 
-def content_tree_hash(data_root: Path) -> tuple[str, int, int, str | None]:
-    digest = hashlib.sha256(b"sj-switchsave-tree-v1\0")
+def tree_hash_domain(config: Config) -> str:
+    database = config.mounts["state"] / "sj-switchsave.sqlite3"
+    if not database.exists():
+        return "sj-switchsave-tree-v1"
+    connection = sqlite3.connect(database)
+    try:
+        try:
+            row = connection.execute("SELECT value FROM service_state WHERE key='content_tree_hash_domain'").fetchone()
+        except sqlite3.OperationalError:
+            return "sj-switchsave-tree-v1"
+        return row[0] if row else "sj-switchsave-tree-v1"
+    finally:
+        connection.close()
+
+
+def content_tree_hash(data_root: Path, *, paths: list[Path] | None = None, domain: str = "sj-switchsave-tree-v1") -> tuple[str, int, int, str | None]:
+    if domain not in {"sj-switchsave-tree-v1", "gamevaultops-tree-v1"}:
+        raise ValueError("unknown content tree hash domain")
+    digest = hashlib.sha256(domain.encode("ascii") + b"\0")
     file_count = 0
     size_bytes = 0
     latest_mtime: float | None = None
-    for path in sorted(data_root.rglob("*"), key=lambda item: item.relative_to(data_root).as_posix()):
+    for path in sorted(paths if paths is not None else data_root.rglob("*"), key=lambda item: item.relative_to(data_root).as_posix()):
         if path.is_symlink():
             raise ValueError("payload symlink is not allowed")
         relative = path.relative_to(data_root).as_posix().encode("utf-8")
@@ -329,6 +346,47 @@ def _bind_profile(
         )
 
 
+def detached_jksv_metadata(common: Path, revision_relative: Path) -> Path:
+    title, profile, collection, revision = revision_relative.parts
+    _validate_identity(title, profile)
+    if collection != "revisions" or revision in {"", ".", ".."}:
+        raise ValueError("Invalid JKSV template revision path")
+    return common / ".formats" / "jksv" / title / profile / revision / ".nx_save_meta.bin"
+
+
+def save_detached_jksv_metadata(common: Path, revision_relative: Path, metadata: bytes) -> Path:
+    target = detached_jksv_metadata(common, revision_relative)
+    if target.resolve() != target:
+        raise ValueError("Unsafe detached JKSV template path")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(metadata)
+            stream.flush()
+            try:
+                os.link(temporary, target)
+            except FileExistsError:
+                pass
+        finally:
+            temporary.unlink(missing_ok=True)
+    return target
+
+
+def jksv_metadata_path(common: Path, relative: str) -> Path:
+    reference = Path(relative)
+    target = common / reference
+    if target.resolve() != target or common not in target.parents:
+        raise ValueError("Unsafe JKSV template path")
+    if not target.is_file():
+        if reference.parts[-2:] != ("format", ".nx_save_meta.bin"):
+            raise ValueError("Invalid JKSV template path")
+        target = detached_jksv_metadata(common, reference.parent.parent)
+    if target.resolve() != target or not target.is_file():
+        raise FileNotFoundError("JKSV metadata template")
+    return target
+
+
 def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> dict[str, Any]:
     if backup_path.is_symlink() or not (backup_path.is_file() or backup_path.is_dir()):
         raise ValueError("JKSV input must be a regular ZIP file or directory")
@@ -382,7 +440,7 @@ def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> di
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source_member, target)
-            content_hash, file_count, size_bytes, max_mtime = content_tree_hash(data_root)
+            content_hash, file_count, size_bytes, max_mtime = content_tree_hash(data_root, domain=tree_hash_domain(config))
             existing = _find_manifest(common_root, title_id, profile_id, content_hash)
             if existing:
                 shutil.rmtree(stage)
@@ -426,6 +484,9 @@ def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> di
                 common_relative_path = final_root.relative_to(common_root).as_posix()
                 deduplicated = False
             manifest = json.loads((common_root / common_relative_path / "manifest.json").read_text(encoding="utf-8"))
+            template_relative = f"{common_relative_path}/format/.nx_save_meta.bin"
+            if not (common_root / template_relative).is_file():
+                save_detached_jksv_metadata(common_root, Path(common_relative_path), metadata_raw)
             with connection:
                 _bind_profile(connection, profile_id, metadata.account_uid, persist=True)
                 connection.execute(
@@ -434,7 +495,7 @@ def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> di
                 )
                 connection.execute(
                     "INSERT INTO metadata_templates(platform, title_id, profile_id, account_uid, common_relative_path, updated_at) VALUES ('switch', ?, ?, ?, ?, ?) ON CONFLICT(platform, title_id, profile_id) DO UPDATE SET account_uid=excluded.account_uid, common_relative_path=excluded.common_relative_path, updated_at=excluded.updated_at",
-                    (title_id, profile_id, metadata.account_uid, f"{common_relative_path}/format/.nx_save_meta.bin", utc_now()),
+                    (title_id, profile_id, metadata.account_uid, template_relative, utc_now()),
                 )
                 connection.execute(
                     "INSERT INTO replicas(platform, title_id, profile_id, endpoint, revision_id, mount_id, relative_path, state, observed_at) VALUES ('switch', ?, ?, 'jksv', ?, 'jksv', ?, 'observed', ?) ON CONFLICT(platform, title_id, profile_id, endpoint) DO UPDATE SET revision_id=excluded.revision_id, relative_path=excluded.relative_path, state=excluded.state, observed_at=excluded.observed_at",
@@ -500,14 +561,10 @@ def export_jksv_zip(config: Config, title_id: str, profile_id: str, output_name:
         template = connection.execute("SELECT account_uid, common_relative_path FROM metadata_templates WHERE platform='switch' AND title_id=? AND profile_id=?", (title_id, profile_id)).fetchone()
         if not binding or not template:
             raise ValueError("a real JKSV metadata template is required for this game/profile")
-        metadata_candidate = common_root / template["common_relative_path"]
-        if metadata_candidate.is_symlink():
-            raise ValueError("metadata template is missing or unsafe")
-        metadata_path = metadata_candidate.resolve()
-        if common_root != metadata_path and common_root not in metadata_path.parents:
-            raise ValueError("metadata template path escapes Common Store")
-        if not metadata_path.is_file():
-            raise ValueError("metadata template is missing or unsafe")
+        try:
+            metadata_path = jksv_metadata_path(common_root, template["common_relative_path"])
+        except FileNotFoundError as exc:
+            raise ValueError("metadata template is missing or unsafe") from exc
         metadata = parse_save_metadata(metadata_path.read_bytes())
         if metadata.application_id != title_id:
             raise ValueError("metadata template Application ID mismatch")
@@ -520,7 +577,7 @@ def export_jksv_zip(config: Config, title_id: str, profile_id: str, output_name:
     finally:
         connection.close()
     data_root = revision_root / "data"
-    content_hash, _, _, _ = content_tree_hash(data_root)
+    content_hash, _, _, _ = content_tree_hash(data_root, domain=tree_hash_domain(config))
     if content_hash != manifest["content_hash"]:
         raise ValueError("Common revision payload hash mismatch")
     jksv_root = config.mounts["jksv"].resolve()

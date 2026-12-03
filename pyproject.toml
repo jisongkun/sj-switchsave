@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sj-switchsave"
-version = "0.1.01"
+version = "0.2.0"
 description = "A central Nintendo Switch save bridge for AeroFoil, RomM, and emulator folders"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,7 +16,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.12",
 ]
-dependencies = []
+dependencies = ["watchdog==6.0.0", "bcrypt==5.1.0", "cheroot==11.1.2", "WsgiDAV==4.4.1"]
 
 [project.scripts]
 sj-switchsave = "sj_switchsave.app:main"

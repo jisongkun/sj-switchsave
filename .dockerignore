@@ -9,3 +9,6 @@ tests
 docs
 *.md
 
+local-data
+.superpowers
+clients/nxsync/*.zip

@@ -12,3 +12,5 @@ htmlcov/
 build/
 dist/
 secrets/
+local-data/
+clients/nxsync/*.zip

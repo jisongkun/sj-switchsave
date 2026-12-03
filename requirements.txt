@@ -1,0 +1,4 @@
+watchdog==6.0.0
+bcrypt==5.1.0
+cheroot==11.1.2
+WsgiDAV==4.4.1

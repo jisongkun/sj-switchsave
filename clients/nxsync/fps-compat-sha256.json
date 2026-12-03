@@ -1,0 +1,10 @@
+{
+  "/atmosphere/contents/010000000000000D/exefs.nsp": "f648f5fcfd78ee5c6d2ae48cb4ada34ff354170d8afeb6bf504bcb5df27ecbc6",
+  "/atmosphere/contents/0000000000534C56/exefs.nsp": "e02ee953e9dc753346419c935c767f3d8b4eff32eb7adadee5fd2b85151d84a0",
+  "/switch/.overlays/FPSLocker.ovl": "8938c08a8b3d9cf7f65ecf7660aad418a487ccafa0489c48907f804e1517f672",
+  "/config/NXSync/fps.enabled": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "/SaltySD/saltynx_bootstrap.elf": "053e1d8496b9dde1a006a867ae89fcda4329f55b2b5b820104fcaeafdac7f6aa",
+  "/SaltySD/saltynx_bootstrap32.elf": "ab6840516a70222e81b9b63cb9b5f5b9047817a19ad8db3cf76c03add53d6d54",
+  "/SaltySD/saltynx_core.elf": "f9f339410cb50b183992848e8284c360f29a478ca64cb0047f3d3e8192f47d1c",
+  "/SaltySD/saltynx_core32.elf": "657b7b9ce6f2351216df9928add850a6abd3e812576bd9a9965555415ef8d0af"
+}

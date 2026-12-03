@@ -1,0 +1,18 @@
+{
+  "release": "v0.30.12-rc2",
+  "source_commit": "39003a1f651802208e3258f8146a00119b01f1bd",
+  "release_url": "https://github.com/Daedalus9/NXSync/releases/tag/v0.30.12-rc2",
+  "installer": {
+    "version": "0.1.13-rc2",
+    "filename": "NXSync-Installer-0.1.13-rc2.zip",
+    "url": "https://github.com/Daedalus9/NXSync/releases/download/v0.30.12-rc2/NXSync-Installer-0.1.13-rc2.zip",
+    "sha256": "708ee305a1b7c76918ab1eb6c9d2f70df2a12a1194078c5ab38702d7f85be74d",
+    "nro_path": "switch/NXSyncInstaller/NXSyncInstaller.nro",
+    "nro_sha256": "a52f82d78aed1d967d0eb4db833fe367054311f6f4c556b96bbc466cf436f310"
+  },
+  "components": {
+    "observer": "0.14.6-rc1",
+    "worker": "0.8.9-rc1",
+    "overlay": "0.3.22-rc1"
+  }
+}

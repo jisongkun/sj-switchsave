@@ -1,483 +1,82 @@
 # SJ SwitchSave
 
-SJ SwitchSave is a self-hosted Nintendo Switch save coordinator. It keeps a
-versioned central save store synchronized with four independent channels:
+SJ SwitchSave synchronizes Nintendo Switch saves through one Common Store and one worker. It identifies saves by platform, Title ID and logical profile, retains immutable revisions and a selected head, and records divergent versions. SQLite holds bindings, replica links, observations and sync history. Save payloads live in Common.
 
-- **JKSV + WebDAV** — the primary Switch backup and restore workflow.
-- **AeroFoil + CyberFoil** — an optional API-level Switch backup and restore
-  workflow.
-- **Eden + Syncthing** — file-level emulator synchronization.
-- **RomM** — API-level save synchronization and library matching.
+| Channel | How files reach SJ SwitchSave |
+| --- | --- |
+| JKSV | The Compose image serves the JKSV workspace over its built-in WebDAV listener. It ingests ZIPs and backup directories and writes new restore ZIPs into the observed game directory. |
+| NXSync | A separate HTTPS WebDAV listener serves the NXSync workspace and implements the verified upload extension. The worker checks account and device identity, revision ancestry and the archive and payload digests. |
+| Eden and native ports | Syncthing delivers files to the configured mounts. The worker observes stable files, records conflicts and checks the existing replica before publishing. |
+| RomM | The worker uses the Client API with the configured token, registered device, matched game and logical save slot. |
+| AeroFoil and CyberFoil | The optional adapter uses an AeroFoil account and its configured logical profile. |
 
-The project does not include ROM management, ROM conversion, metadata scraping,
-or game downloads. It is an independent save-management service.
+## Run in Docker Compose
 
-> **Status:** `0.1.01` alpha. Back up existing saves before testing restore
-> workflows. Automatic deletion propagation is intentionally disabled.
+Prepare writable directories for Common, JKSV and Eden, and any optional workspaces you enable. Give the configured `PUID` and `PGID` the necessary access. Use separate mount roots and keep Common and SQLite outside any client-writable DAV or Syncthing share.
 
-## How it works
-
-```text
-JKSV on Switch ── WebDAV ── JKSV folder ───────┐
-                                                │
-CyberFoil on Switch ── API ── AeroFoil ─────────┤
-                                                ▼
-                                      SJ SwitchSave
-                                      Common Store
-                                      immutable revisions
-                                      current head + conflicts
-                                         │             │
-                                         │             │
-                                    RomM API      Eden save folder
-                                                       │
-                                                    Syncthing
-```
-
-Syncthing and WebDAV only transport files. SJ SwitchSave decides which content
-is new, records immutable revisions, detects conflicts, and publishes the
-selected central head to the other channels.
-
-### Synchronization identity
-
-Every save is identified by:
-
-```text
-platform + Title ID + logical profile
-```
-
-- The platform is currently `switch`.
-- Title ID is the 16-character Switch Application ID, such as
-  `0100123412341234`.
-- A logical profile prevents saves belonging to different Switch users from
-  being mixed.
-
-JKSV Account saves are mapped using the real `AccountUid` stored in
-`.nx_save_meta.bin`. Device saves use a separate `switch-device` profile.
-AeroFoil currently maps one configured AeroFoil account to one logical profile.
-
-## Quick start with Docker Compose
-
-### 1. Prepare host directories
-
-Create three persistent directories on the Docker host:
-
-```bash
-mkdir -p /srv/sj-switchsave/common-switch
-mkdir -p /srv/sj-switchsave/jksv
-mkdir -p /srv/sj-switchsave/eden
-```
-
-The container user must be able to read and write these directories. Set
-`PUID` and `PGID` in `.env` to the owner IDs used by your NAS or Linux host.
-
-### 2. Create the environment file
-
-```bash
+```sh
 cp .env.example .env
+docker compose config --quiet
+docker compose up -d --build --wait
 ```
 
-At minimum, change these paths:
+Set the host mount paths in [`.env.example`](.env.example) for your deployment. Compose uses a named volume for SQLite unless you provide an absolute `SJ_SWITCHSAVE_STATE_HOST_PATH`. The bundled dashboard listens on loopback by default at `http://127.0.0.1:8765`. To open it elsewhere, set the dashboard bind address, password file, and TLS certificate and key files in `.env`. Both TLS files must be supplied together. Manage the secret directory independently from the workspace and keep it readable by the container UID/GID.
 
-```dotenv
-SJ_SWITCHSAVE_COMMON_SWITCH_HOST_PATH=/srv/sj-switchsave/common-switch
-SJ_SWITCHSAVE_JKSV_HOST_PATH=/srv/sj-switchsave/jksv
-SJ_SWITCHSAVE_EMULATOR_HOST_PATH=/srv/sj-switchsave/eden
-```
-
-Then configure RomM and/or AeroFoil using the sections below. Do not commit the
-resulting `.env` file.
-
-### 3. Start the service
-
-When using an existing AeroFoil server:
-
-```bash
-docker compose up -d --build
-```
-
-To start the optional bundled AeroFoil container as well:
-
-```bash
-docker compose --profile bundled-aerofoil up -d --build
-```
-
-Open:
-
-- SJ SwitchSave: `http://<docker-host>:8765`
-- Bundled AeroFoil: `http://<docker-host>:8465`
-- Health check: `http://<docker-host>:8765/healthz`
-
-The page refreshes every five seconds. Use **Sync now** for an immediate cycle
-or change the automatic sync interval on the page.
-
-## JKSV setup — primary Switch channel
-
-SJ SwitchSave does not implement WebDAV. Run any WebDAV server that exposes the
-host directory configured by `SJ_SWITCHSAVE_JKSV_HOST_PATH`, then configure
-JKSV to use that WebDAV location.
-
-A typical JKSV configuration file is:
-
-```text
-sd:/config/JKSV/webdav.json
-```
-
-Example:
-
-```json
-{
-  "origin": "https://webdav.example.net",
-  "basepath": "/switch-saves",
-  "username": "your-webdav-user",
-  "password": "your-webdav-password"
-}
-```
-
-Requirements:
-
-- Enable JKSV ZIP exports for remote backups.
-- The WebDAV base path must resolve to the configured JKSV host directory.
-- Upload at least one real JKSV backup for each Switch user/game combination.
-  Its `.nx_save_meta.bin` supplies the reliable Title ID, AccountUid, save type,
-  and restore template.
-- After SJ SwitchSave publishes a new restore ZIP, fully exit and reopen JKSV.
-  JKSV reads the remote listing at startup and may not show server-side changes
-  immediately.
-
-The service supports both current JKSV ZIP files and unpacked JKSV backup
-directories. Generated restore files are named
-`SJ-SwitchSave-latest-<revision>.zip` and are placed in the real game directory
-previously observed from JKSV. Existing backups are never overwritten.
-
-## AeroFoil and CyberFoil setup — optional API channel
-
-CyberFoil Save Sync only works with a compatible AeroFoil server. SJ SwitchSave
-uses AeroFoil's native save endpoints instead of replacing or modifying
-CyberFoil:
-
-- `GET /api/saves/list`
-- `POST /api/saves/upload/<title_id>`
-- `GET /api/saves/download/<title_id>/<save_id>.zip`
-
-Configure `.env`:
-
-```dotenv
-AEROFOIL_URL=http://aerofoil:8465
-AEROFOIL_USERNAME=admin
-AEROFOIL_PASSWORD=replace-with-a-strong-password
-AEROFOIL_PROFILE_ID=switch-default
-```
-
-For an external AeroFoil server, replace `AEROFOIL_URL` with its reachable URL.
-The AeroFoil account must have both **Shop** and **Backup** access. The bundled
-Compose profile creates or updates the configured account as an AeroFoil admin,
-which includes backup access; after initial setup you may create a narrower
-dedicated account in AeroFoil and update `.env`.
-
-In CyberFoil, configure the same AeroFoil URL, username, and password. CyberFoil
-can upload the selected user's local saves and manually restore any version
-published by SJ SwitchSave.
-
-Important current limitation: a CyberFoil save ZIP contains the raw save tree
-but does not carry JKSV's `.nx_save_meta.bin`. One SJ SwitchSave instance
-therefore maps one configured AeroFoil account to one logical profile. Do not
-use the same AeroFoil credentials for multiple Switch users unless they are
-intentionally sharing one save profile.
-
-## Eden and Syncthing setup
-
-Syncthing is external to SJ SwitchSave. Synchronize Eden's save root to the host
-directory configured by `SJ_SWITCHSAVE_EMULATOR_HOST_PATH`, then mount that
-directory into the container.
-
-Supported layouts include:
-
-```text
-user/save/account/<profile-id>/<title-id>/0/
-user/save/0000000000000000/<profile-id>/<title-id>/
-```
-
-SJ SwitchSave waits for the observed directory size and modification time to be
-stable across two scans before importing it. This prevents partially received
-Syncthing transfers from becoming central revisions.
-
-Do not point Syncthing at the Common Store. Syncthing should transport only the
-native Eden directory; the Common Store belongs exclusively to SJ SwitchSave.
-
-## RomM setup
-
-Configure a RomM API token and the numeric RomM platform ID for Nintendo Switch:
-
-```dotenv
-ROMM_URL=https://romm.example.net
-ROMM_PLATFORM_IDS=2
-ROMM_API_TOKEN=replace-with-a-romm-api-token
-```
-
-The platform ID is a RomM database ID, not a Switch Title ID. Find it in your
-RomM platform list or API output; do not assume it is always `2`.
-
-SJ SwitchSave expects a RomM release that provides the device/save-sync API used
-by these endpoints:
-
-```text
-POST /api/devices
-POST /api/sync/negotiate
-GET  /api/saves/<save_id>/content
-POST /api/saves
-```
-
-RomM games are matched using a 16-character Switch Title ID found in the ROM
-record's filename, path, or display name. If RomM does not yet contain a game,
-the save remains safely in the Common Store and is shown as waiting. It will be
-linked automatically after the game is added to RomM.
-
-## Environment variables
-
-### Host and container
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `SJ_SWITCHSAVE_COMMON_SWITCH_HOST_PATH` | required | Host directory for immutable central revisions |
-| `SJ_SWITCHSAVE_JKSV_HOST_PATH` | required | Host directory exposed to JKSV through WebDAV |
-| `SJ_SWITCHSAVE_EMULATOR_HOST_PATH` | required | Host copy of the Eden save root |
-| `SJ_SWITCHSAVE_PORT` | `8765` | Published web port |
-| `SJ_SWITCHSAVE_IMAGE` | `sj-switchsave:0.1.01` | Local/container image name |
-| `PUID` / `PGID` | `1000` / `1000` | Container process ownership |
-| `TZ` | `UTC` | Container timezone |
-| `SJ_SWITCHSAVE_MIN_FREE_BYTES` | `1073741824` | Disable writes below this free-space threshold |
-| `SJ_SWITCHSAVE_SYNC_ENABLED` | `true` | Initial automatic-sync state for a new database |
-| `SJ_SWITCHSAVE_FILE_INTERVAL_SECONDS` | `60` | Initial interval, clamped to 15–86400 seconds |
-| `SJ_SWITCHSAVE_DEFAULT_PROFILE_ID` | `switch-default` | Default logical Switch profile |
-
-When running without Compose, the in-container roots can be changed with
-`SJ_SWITCHSAVE_COMMON_SWITCH_ROOT`, `SJ_SWITCHSAVE_JKSV_ROOT`,
-`SJ_SWITCHSAVE_EMULATOR_ROOT`, and `SJ_SWITCHSAVE_STATE_ROOT`.
-
-### Web access
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `SJ_SWITCHSAVE_WEB_USERNAME` | `admin` | Basic Auth username |
-| `SJ_SWITCHSAVE_WEB_PASSWORD` | empty | Basic Auth password |
-| `SJ_SWITCHSAVE_WEB_PASSWORD_FILE` | empty | Password secret-file path |
-
-Configure exactly one password source. If neither is configured, the web UI is
-anonymous and should only be exposed on a trusted LAN or private overlay
-network.
-
-### AeroFoil
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `AEROFOIL_URL` | empty | AeroFoil base URL |
-| `AEROFOIL_USERNAME` | empty | AeroFoil account with Shop and Backup access |
-| `AEROFOIL_PASSWORD` | empty | Direct password source |
-| `AEROFOIL_PASSWORD_FILE` | empty | Password secret-file path |
-| `AEROFOIL_PROFILE_ID` | default profile | Logical profile mapped to this account |
-| `AEROFOIL_IMAGE` | `luketanti/aerofoil:latest` | Bundled AeroFoil image |
-| `AEROFOIL_PORT` | `8465` | Bundled AeroFoil published port |
-| `AEROFOIL_SECRET_KEY` | empty | Persistent AeroFoil Flask session secret |
-
-### RomM
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `ROMM_URL` | empty | RomM base URL |
-| `ROMM_PLATFORM_IDS` | empty | Comma-separated numeric RomM platform IDs |
-| `ROMM_API_TOKEN` | empty | Direct token source |
-| `ROMM_API_TOKEN_FILE` | empty | Token secret-file path |
-| `SJ_SWITCHSAVE_ROMM_DEVICE_NAME` | `SJ SwitchSave` | Device name registered in RomM |
-
-For both passwords and API tokens, secret files are recommended in production.
-Configure the direct value or the corresponding `_FILE` variable, never both.
-
-## Conflict and version policy
-
-SJ SwitchSave normalizes every endpoint payload into the same raw directory
-tree and calculates a SHA-256 content hash.
-
-- Identical hashes are deduplicated even when ZIP names or timestamps differ.
-- A source timestamp more than 120 seconds newer than the current head becomes
-  the new head.
-- Clearly older content is retained as history but does not replace the head.
-- Different content with missing, implausible, or close timestamps becomes an
-  explicit conflict; neither side is silently discarded.
-- Deleting an endpoint backup does not delete Common Store history and does not
-  propagate a delete to other endpoints.
-
-Timestamp sources are endpoint-specific:
-
-- JKSV: metadata timestamp, with payload mtime fallback.
-- AeroFoil: server version creation time.
-- Eden: newest payload file mtime after Syncthing stability checks.
-- RomM: API `updated_at` value.
-
-## Common Store layout
-
-```text
-common-switch/
-  <title-id>/
-    <profile-id>/
-      revisions/
-        <revision-id>/
-          data/
-          manifest.json
-          format/                 # JKSV metadata template when available
-      refs/
-        head.json
-```
-
-Revision directories are immutable. SQLite stores indexes, endpoint links,
-settings, conflicts, and job history; it is not the only copy of save payloads.
-
-## Web UI and API
-
-The web UI displays:
-
-- service, SQLite, inventory, and background-worker health;
-- automatic-sync controls and last run status;
-- mount and endpoint availability;
-- game/profile heads and their JKSV, AeroFoil, Eden, and RomM state;
-- pending RomM games, failures, and conflicts.
-
-Available service endpoints:
+The dashboard shows configured public DAV addresses, current heads, revision links and conflicts. Choose **Revision history** to download any stored ZIP. These downloads read Common and bypass the JKSV delivery directory. ZIPs include the stored JKSV metadata when that revision has it. Only ZIPs exported with a valid metadata template are guaranteed to have JKSV restore metadata. The download is staged on temporary storage. Size `SJ_SWITCHSAVE_TMP_SIZE` for the expected archive size.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /healthz` | Unauthenticated process health check |
-| `GET /` | Service monitor |
-| `GET /api/status` | Combined JSON service status |
-| `GET /api/inventory` | Latest environment inventory |
-| `GET /api/games` | Central game/profile list |
-| `POST /api/sync-now` | Start one synchronization cycle |
-| `POST /api/rescan` | Refresh environment inventory |
-| `POST /api/settings` | Update automatic-sync settings |
+| `GET /api/endpoints` | Configured DAV addresses with no credentials |
+| `GET /api/games` | Central title and profile list |
+| `GET /saves/<TITLE>/<PROFILE>` | Browser revision history |
+| `GET /api/saves/<TITLE>/<PROFILE>` | Revision ancestry and conflicts in JSON |
+| `GET /saves/<TITLE>/<PROFILE>/<REVISION>.zip` | Download an immutable revision, or use `head.zip` |
+| `GET /api/inventory` and `GET /api/status` | Workspace, worker and service status |
+| `GET /healthz` | Application heartbeat |
 
-All non-health endpoints use Basic Auth when a web password is configured.
-State-changing web requests also require the page's CSRF token.
+Dashboard authentication also covers file access and operator APIs. Use **Sync now** to request one cycle, or configure the periodic interval. A persisted dashboard setting takes precedence over the initial interval and enable defaults. Set `SJ_SWITCHSAVE_SYNC_PAUSED=true` to override automatic and manual reconciliation without changing saved settings. DAV listeners are controlled separately.
 
-## Command-line operations
+## Set up client channels
 
-Run commands inside the container:
+### JKSV over built-in WebDAV
 
-```bash
-docker compose exec app python -m sj_switchsave --help
+1. Create a directory under the mounted secrets directory. Provide `tls.crt`, `tls.key` and a bcrypt `webdav-users` file. For example, run `htpasswd -cB secrets/jksv/webdav-users jksv` and enter the password at the prompt. Give the container user read access to the files.
+2. Set `SJ_SWITCHSAVE_JKSV_DAV_PORT=8766`, the credential directory inside the container, the account, the allowed connection CIDR, and the host bind address and port. Set `SJ_SWITCHSAVE_JKSV_DAV_PUBLIC_URL` to the complete client URL ending in the configured DAV prefix.
+3. Set JKSV's `sd:/config/JKSV/webdav.json` to the corresponding origin, prefix and account. For example:
+
+```json
+{
+  "origin": "https://saves.example.test:8766",
+  "basepath": "/jksv",
+  "username": "jksv",
+  "password": "replace-on-device"
+}
 ```
 
-Useful commands:
+Use JKSV ZIP remote backups. Upload a real backup for a new account so its embedded metadata can establish the AccountUid and save type. Fully reopen JKSV to refresh its remote listing after SJ SwitchSave publishes `SJ-SwitchSave-latest-<revision>.zip`. To stop JKSV reconciliation set `SJ_SWITCHSAVE_JKSV_ENABLED=false`. To stop serving WebDAV, clear the DAV port. Explicit `SJ_SWITCHSAVE_JKSV_DAV_ALLOW_HTTP=true` is available for an isolated test network.
 
-```bash
-# Read-only environment inventory; do not store the snapshot
-docker compose exec app python -m sj_switchsave inventory --no-store --pretty
+### NXSync over built-in HTTPS WebDAV
 
-# Show central heads
-docker compose exec app python -m sj_switchsave list-games
+Use the [pinned NXSync release](clients/nxsync/README.md). Set `SJ_SWITCHSAVE_NXSYNC_ROOT=/mnt/saves/nxsync`, its host mount, and `SJ_SWITCHSAVE_NXSYNC_DAV_PORT=9443`. Set the NXSync-specific TLS and bcrypt credential directory, account and allowed CIDR. The listener path defaults to `/remote.php/dav/files/<account>` and can be overridden to preserve an existing client path. Configure the full public URL separately so the dashboard can show it. Use a certificate the Switch trusts.
 
-# Import a specific JKSV ZIP or directory
-docker compose exec app python -m sj_switchsave jksv-import \
-  '/mnt/saves/jksv/<game>/<backup>.zip' \
-  --profile-id switch-default
+Set `SJ_SWITCHSAVE_NXSYNC_DEVICE_IDS` to the enrolled device IDs from the client configuration. `SWITCH-OLED` is the GameVaultOps compatibility default. Keep the client's `remote_root=NXSync`. A matching nonzero AccountUid must already be bound through JKSV. Existing clients keep their configured device IDs and the `GAMEVAULTOPS` publication branch. A stale or unrelated device head produces a conflict. Clear the root and DAV port to stop this channel.
 
-# Export a central head to the observed JKSV game directory
-docker compose exec app python -m sj_switchsave jksv-export \
-  0100123412341234 \
-  --profile-id switch-default \
-  --revision-id head \
-  --output-name manual-restore.zip
-```
+For both listeners the allowed CIDR is evaluated against the TCP peer seen by the application. Some Docker hosts and proxies present a gateway address for every client. Restrict the published interface or firewall to the intended network, and test the observed peer and denied paths before allowing device traffic. The default host bind is loopback and the default DAV ports are dormant until configured.
 
-`jksv-golden` is a one-time migration command. It makes explicitly selected
-JKSV backups the baseline for that operation only, then returns to normal
-newest-wins/conflict behavior. Do not use it for routine synchronization.
+### Syncthing, Eden and native layouts
 
-## Backup and upgrade
+Point a Syncthing send/receive share to the host directory mounted for each channel. For Eden use `user/save/account/<account>/<TITLE>/0` or the existing legacy account layout. The first observed Eden account maps to the configured default logical profile. Additional account directories receive distinct profiles. Existing device and account mappings take precedence. The primary default should refer to the same player across clients. Set `SJ_SWITCHSAVE_EDEN_ENABLED=false` to disable Eden.
 
-Back up both:
+For portable native exports set `SJ_SWITCHSAVE_SWITCH_EXPORTS_ROOT=/mnt/saves/switch-exports` and arrange files as `<TITLE>/<logical-profile>/<game files>`. For Peanuts Native configure its dedicated root and `SJ_SWITCHSAVE_PEANUTS_NATIVE_BINDINGS` as comma-separated `TITLE:profile` entries. Keep native control files in place. In the Syncthing folder's ignore preferences, exclude `.gamevaultops-publish-*`, `.sj-switchsave-publish-*` and `.sj-switchsave-previous-*` so peer devices receive the active save paths. Close the game normally before uploading or restoring. Active save locks, unfinished transactions and conflict copies defer publication. These workspaces trigger event checks as well as periodic scans.
 
-1. The Common Store host directory.
-2. The `sj-switchsave-state` Docker volume containing SQLite.
+### RomM and AeroFoil
 
-The JKSV, Eden, AeroFoil, and RomM copies are endpoint replicas; they are not a
-replacement for the Common Store backup.
+Set `ROMM_URL`, `ROMM_API_TOKEN_FILE` and the real Nintendo Switch `ROMM_PLATFORM_IDS` for your library. The token account owns the remote saves. An existing RomM registration and verified Title ID, ROM and slot mappings carry over from the migrated database. If a Title ID maps to multiple ROM records and no existing mapping identifies one, the worker skips it.
 
-To update a source checkout:
+Set `AEROFOIL_URL`, `AEROFOIL_USERNAME`, `AEROFOIL_PASSWORD_FILE` and `AEROFOIL_PROFILE_ID` to enable the AeroFoil adapter. The optional Compose profile `bundled-aerofoil` is available for a separate AeroFoil container using `http://aerofoil:8465` from the app. Use an explicit `AEROFOIL_IMAGE` tag for a repeatable deployment. Set `SJ_SWITCHSAVE_ROMM_ENABLED=false` or `SJ_SWITCHSAVE_AEROFOIL_ENABLED=false` to disable either adapter while retaining its configuration.
 
-```bash
-git pull --ff-only
-docker compose build --pull app
-docker compose up -d
-```
+## Migration, validation and release
 
-When using bundled AeroFoil:
-
-```bash
-docker compose --profile bundled-aerofoil pull aerofoil
-docker compose --profile bundled-aerofoil up -d
-```
-
-## Troubleshooting
-
-### CyberFoil does not show the Saves section
-
-- Confirm CyberFoil is connected to AeroFoil, not directly to RomM or SJ
-  SwitchSave.
-- Confirm the AeroFoil account has both Shop and Backup access.
-- Confirm `GET /api/saves/list` succeeds with the same credentials.
-- Disable CyberFoil legacy Remote mode.
-
-### A published JKSV backup is not visible
-
-Fully exit and reopen JKSV so that it reloads the WebDAV listing. Confirm that
-the game/user has previously uploaded a real backup; without its metadata
-template, SJ SwitchSave will not fabricate a restore archive.
-
-### An Eden save never imports
-
-- Confirm Syncthing has completed the transfer.
-- Check that the mounted directory begins at Eden's expected `user/save` root.
-- Check ownership and free space.
-- Resolve Syncthing conflict files before treating either copy as canonical.
-
-### A save is waiting for RomM
-
-The Common Store is working correctly, but no RomM game record contains the
-same Title ID. Add or rename the RomM game so the record includes its Title ID,
-then run **Sync now**.
-
-### A sync cycle is `partial`
-
-Inspect `/api/status` and the container logs. A partial cycle keeps successful
-revisions and reports failed adapters; it does not roll back good endpoint
-work.
-
-## Development
-
-The runtime has no third-party Python dependencies. Run the test suite with:
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-Validate the Compose model with:
-
-```bash
-cp .env.example .env
-docker compose config
-```
-
-## License
-
-MIT. See [LICENSE](LICENSE).
-
-CyberFoil, AeroFoil, JKSV, Eden, Syncthing, and RomM are independent projects
-and are not bundled except for the optional upstream AeroFoil container image
-declared in Docker Compose.
-
-Upstream projects:
-
-- [CyberFoil](https://github.com/luketanti/CyberFoil)
-- [AeroFoil](https://github.com/luketanti/AeroFoil)
-- [JKSV](https://github.com/J-D-K/JKSV)
-- [Syncthing](https://github.com/syncthing/syncthing)
-- [RomM](https://github.com/rommapp/romm)
+- [Preview, migrate, cut over and roll back](docs/migration.md)
+- [Protocol compatibility, upstream candidates and verification](docs/compatibility.md)
+- [Release notes](CHANGELOG.md)

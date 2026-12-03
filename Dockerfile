@@ -9,6 +9,8 @@ RUN addgroup -S -g "${APP_GID}" sj_switchsave \
     && chown sj_switchsave:sj_switchsave /data
 
 WORKDIR /app
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY sj_switchsave/ /app/sj_switchsave/
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -18,6 +20,6 @@ USER sj_switchsave:sj_switchsave
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3).read()"]
+    CMD ["python", "-c", "from sj_switchsave.health import check; check()"]
 
 CMD ["python", "-m", "sj_switchsave", "serve", "--host", "0.0.0.0", "--port", "8765"]

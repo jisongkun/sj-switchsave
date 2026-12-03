@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal, read-only environment inventory for SJ SwitchSave 0.1.01.
-
-Source mounts and external endpoints are only read. Inventory snapshots are
-persisted exclusively in the configured state mount.
-"""
+"""SJ SwitchSave management, file access and synchronization worker."""
 
 from __future__ import annotations
 
@@ -11,27 +7,33 @@ import argparse
 import base64
 import dataclasses
 import datetime as dt
+import errno
 import hmac
 import html
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
+import signal
 import sqlite3
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from . import __version__
 
 
 TITLE_ID_RE = re.compile(r"(?i)\b0100[0-9a-f]{12}\b")
@@ -51,6 +53,7 @@ DEFAULT_ROOTS = {
     "emulator": "/mnt/saves/emulator",
     "state": "/data",
 }
+SWITCH_EXPORT_SETTLE_SECONDS = 2.0
 MAX_WALK_ENTRIES = 20_000
 MAX_ROMM_RESPONSE = 8 * 1024 * 1024
 
@@ -94,6 +97,13 @@ class Config:
     aerofoil_password: str | None = None
     aerofoil_password_reference: str = "missing"
     aerofoil_profile_id: str = "switch-default"
+    peanuts_native_bindings: tuple[tuple[str, str], ...] = ()
+    jksv_enabled: bool = True
+    eden_enabled: bool = True
+    romm_enabled: bool = True
+    aerofoil_enabled: bool = True
+    sync_paused: bool = False
+    nxsync_device_ids: tuple[str, ...] = ("SWITCH-OLED",)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -105,17 +115,48 @@ class Config:
             )
             for mount_id in MOUNT_ORDER
         }
+        if switch_exports_root := os.environ.get("SJ_SWITCHSAVE_SWITCH_EXPORTS_ROOT"):
+            mounts["switch_exports"] = Path(switch_exports_root)
+        if peanuts_root := os.environ.get("SJ_SWITCHSAVE_PEANUTS_NATIVE_ROOT"):
+            mounts["peanuts_native"] = Path(peanuts_root)
+        peanuts_bindings = {}
+        if bindings := os.environ.get("SJ_SWITCHSAVE_PEANUTS_NATIVE_BINDINGS"):
+            from .store import _validate_identity
+
+            if "peanuts_native" not in mounts:
+                raise ValueError("Peanuts Native bindings require SJ_SWITCHSAVE_PEANUTS_NATIVE_ROOT")
+            for binding in bindings.split(","):
+                title, separator, profile = binding.strip().partition(":")
+                if not separator:
+                    raise ValueError("Peanuts Native bindings must use TITLE:profile")
+                title, profile = _validate_identity(title, profile)
+                if title in peanuts_bindings:
+                    raise ValueError(f"duplicate Peanuts Native title binding: {title}")
+                peanuts_bindings[title] = profile
+        if nxsync_root := os.environ.get("SJ_SWITCHSAVE_NXSYNC_ROOT"):
+            mounts["nxsync"] = Path(nxsync_root)
         relative_mounts = [mount_id for mount_id, root in mounts.items() if not root.is_absolute()]
         if relative_mounts:
             raise ValueError(f"mount roots must be absolute: {', '.join(relative_mounts)}")
-        romm_token, romm_ref = _read_secret("ROMM_API_TOKEN", "ROMM_API_TOKEN_FILE")
-        aerofoil_password, aerofoil_password_ref = _read_secret(
-            "AEROFOIL_PASSWORD", "AEROFOIL_PASSWORD_FILE"
+        flags = {}
+        for flag in ("jksv", "eden", "romm", "aerofoil"):
+            key = f"SJ_SWITCHSAVE_{flag.upper()}_ENABLED"
+            value = (os.environ.get(key) or "true").lower()
+            if value not in {"1", "0", "true", "false", "yes", "no"}:
+                raise ValueError(f"{key} must be true or false")
+            flags[f"{flag}_enabled"] = value in {"1", "true", "yes"}
+        romm_token, romm_ref = (
+            _read_secret("ROMM_API_TOKEN", "ROMM_API_TOKEN_FILE")
+            if flags["romm_enabled"] else (None, "missing")
+        )
+        aerofoil_password, aerofoil_password_ref = (
+            _read_secret("AEROFOIL_PASSWORD", "AEROFOIL_PASSWORD_FILE")
+            if flags["aerofoil_enabled"] else (None, "missing")
         )
         password, password_ref = _read_secret(
             "SJ_SWITCHSAVE_WEB_PASSWORD", "SJ_SWITCHSAVE_WEB_PASSWORD_FILE"
         )
-        romm_url = os.environ.get("ROMM_URL") or None
+        romm_url = (os.environ.get("ROMM_URL") or None) if flags["romm_enabled"] else None
         if romm_url:
             parsed = urllib.parse.urlsplit(romm_url)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -123,7 +164,7 @@ class Config:
             if parsed.username or parsed.password:
                 raise ValueError("ROMM_URL must not contain credentials")
             romm_url = romm_url.rstrip("/")
-        aerofoil_url = os.environ.get("AEROFOIL_URL") or None
+        aerofoil_url = (os.environ.get("AEROFOIL_URL") or None) if flags["aerofoil_enabled"] else None
         if aerofoil_url:
             parsed = urllib.parse.urlsplit(aerofoil_url)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -138,7 +179,7 @@ class Config:
         try:
             platform_ids = tuple(
                 int(value.strip())
-                for value in os.environ.get("ROMM_PLATFORM_IDS", "").split(",")
+                for value in (os.environ.get("ROMM_PLATFORM_IDS", "") if flags["romm_enabled"] else "").split(",")
                 if value.strip()
             )
         except ValueError as exc:
@@ -155,18 +196,31 @@ class Config:
         )
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", default_profile_id):
             raise ValueError("SJ_SWITCHSAVE_DEFAULT_PROFILE_ID has an invalid format")
-        aerofoil_username = os.environ.get("AEROFOIL_USERNAME") or None
+        aerofoil_username = (os.environ.get("AEROFOIL_USERNAME") or None) if flags["aerofoil_enabled"] else None
         aerofoil_profile_id = os.environ.get(
             "AEROFOIL_PROFILE_ID", default_profile_id
         )
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", aerofoil_profile_id):
+        if flags["aerofoil_enabled"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", aerofoil_profile_id):
             raise ValueError("AEROFOIL_PROFILE_ID has an invalid format")
         configured_aerofoil = (aerofoil_url, aerofoil_username, aerofoil_password)
         if any(configured_aerofoil) and not all(configured_aerofoil):
             raise ValueError(
                 "AEROFOIL_URL, AEROFOIL_USERNAME, and an AeroFoil password source must be configured together"
             )
+        paused = os.environ.get("SJ_SWITCHSAVE_SYNC_PAUSED", "false").lower()
+        if paused not in {"1", "0", "true", "false", "yes", "no"}:
+            raise ValueError("SJ_SWITCHSAVE_SYNC_PAUSED must be true or false")
+        devices = tuple(value.strip() for value in (os.environ.get("SJ_SWITCHSAVE_NXSYNC_DEVICE_IDS") or "SWITCH-OLED").split(",") if value.strip())
+        if not devices or len(set(devices)) != len(devices) or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value) or value == "GAMEVAULTOPS"
+            for value in devices
+        ):
+            raise ValueError("SJ_SWITCHSAVE_NXSYNC_DEVICE_IDS must contain unique safe console device IDs")
         return cls(
+            sync_paused=paused in {"1", "true", "yes"},
+            nxsync_device_ids=devices,
+            peanuts_native_bindings=tuple(peanuts_bindings.items()),
+            **flags,
             mounts=mounts,
             romm_url=romm_url,
             romm_token=romm_token,
@@ -391,7 +445,7 @@ def inspect_romm(config: Config) -> dict[str, Any]:
     if not config.romm_url:
         result["confidence"] = "missing"
         return result
-    headers = {"Accept": "application/json", "User-Agent": "SJ SwitchSave/0.1.01"}
+    headers = {"Accept": "application/json", "User-Agent": f"SJ SwitchSave/{__version__}"}
     if config.romm_token:
         headers["Authorization"] = f"Bearer {config.romm_token}"
     query: dict[str, str] = {
@@ -470,7 +524,7 @@ def inspect_aerofoil(config: Config) -> dict[str, Any]:
         headers={
             "Accept": "application/json",
             "Authorization": f"Basic {credentials}",
-            "User-Agent": "SJ SwitchSave/0.1.01",
+            "User-Agent": f"SJ SwitchSave/{__version__}",
         },
         method="GET",
     )
@@ -523,7 +577,7 @@ def build_inventory(config: Config) -> dict[str, Any]:
     status = "confirmed" if mount_faults == 0 and uncertain == 0 else "attention"
     return {
         "schema_version": 1,
-        "service_version": "0.1.01",
+        "service_version": __version__,
         "mode": "read_only_inventory",
         "observed_at": observed_at,
         "status": status,
@@ -574,7 +628,11 @@ def load_latest_inventory(config: Config) -> dict[str, Any] | None:
     database = _database_path(config)
     if not database.is_file():
         return None
-    with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
+    with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True)) as connection:
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_snapshots'"
+        ).fetchone():
+            return None
         row = connection.execute(
             "SELECT payload_json FROM inventory_snapshots ORDER BY id DESC LIMIT 1"
         ).fetchone()
@@ -663,6 +721,8 @@ def build_service_status(
                 database_status["status"] = (
                     "healthy" if database_status["quick_check"] == "ok" else "fault"
                 )
+                if database_status["status"] == "healthy":
+                    pending = failed = conflicts = 0
                 if connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='revisions'"
                 ).fetchone():
@@ -742,7 +802,7 @@ def build_service_status(
     return {
         "service": {
             "status": "running",
-            "version": "0.1.01",
+            "version": __version__,
             "started_at": server.started_at if server else None,
             "uptime_seconds": int(time.monotonic() - server.started_monotonic)
             if server
@@ -783,9 +843,11 @@ def render_page(
     games: list[dict[str, Any]] | None = None,
     monitor: dict[str, Any] | None = None,
 ) -> bytes:
+    from .files import connection_endpoints, identity_path, render_endpoints
+
     games = games or []
     monitor = monitor or {
-        "service": {"status": "running", "version": "0.1.01", "started_at": None, "uptime_seconds": None},
+        "service": {"status": "running", "version": __version__, "started_at": None, "uptime_seconds": None},
         "database": {"status": "not_created", "logical_path": {"mount_id": "state", "relative_path": "sj-switchsave.sqlite3"}, "size_bytes": None},
         "scan": {"status": "idle", "started_at": None, "completed_at": None, "result": "never_run"},
         "worker": {"status": "disabled", "description": "Background synchronization has not started.", "settings": {"sync_enabled": False, "file_interval_seconds": 60}, "last_run": None},
@@ -850,7 +912,7 @@ def render_page(
     game_rows = "".join(
         f"""<tr><td><strong>{html.escape(game_name(game))}</strong><small>{html.escape(game['title_id'])} · {html.escape(game['profile_id'])}</small></td>
         <td>{html.escape(game['source_time'] or 'Unknown')}<small>{html.escape(game['source_time_kind'])}</small></td>
-        <td><code>{html.escape(game['head_revision_id'] or 'Not selected')}</code><small>{html.escape(game['content_hash'][:23])}…</small></td>
+        <td><code>{html.escape(game['head_revision_id'] or 'Not selected')}</code><small><a href="{identity_path(game['title_id'], game['profile_id'])}">Revision history</a></small></td>
         <td>{html.escape(jksv_status(game))}<small>Primary Switch backup channel</small></td>
         <td>{html.escape(aerofoil_status(game))}<small>Available to CyberFoil after refresh</small></td>
         <td>{html.escape(emulator_status(game))}<small>Transported externally by Syncthing</small></td>
@@ -880,7 +942,7 @@ def render_page(
     )
     document = f"""<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{refresh_meta}<title>SJ SwitchSave · Service monitor</title><style>
     :root{{--bg:#f5f7fa;--card:#fff;--text:#172033;--muted:#667085;--line:#d8dee9;--accent:#2563eb}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}}main{{max-width:1120px;margin:auto;padding:32px 24px 64px}}header{{display:flex;justify-content:space-between;gap:24px;align-items:flex-start}}h1{{font-size:32px;margin:0}}h2{{font-size:24px;margin:32px 0 16px}}h3{{font-size:18px;margin:0 0 8px}}.mode,.badge{{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:4px 8px;color:var(--muted)}}button{{min-height:44px;background:var(--accent);color:#fff;border:0;border-radius:8px;padding:0 18px;font-weight:600}}button:focus,summary:focus{{outline:2px solid var(--accent);outline-offset:2px}}.support{{font-size:14px;color:var(--muted);max-width:360px}}.summary,.card,.boundary{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px}}.counts,.metrics,.grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}}.metrics{{grid-template-columns:repeat(7,1fr);margin-top:16px}}.metrics span{{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}}.grid.endpoints{{grid-template-columns:repeat(4,1fr)}}dt{{color:var(--muted);font-size:14px}}dd{{margin:0 0 8px;overflow-wrap:anywhere}}code{{overflow-wrap:anywhere}}.boundary li{{margin:8px 0}}.table-card{{padding:0;overflow:hidden}}.table-wrap{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;text-align:left}}th,td{{padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:top}}th{{color:var(--muted);font-size:13px;background:#f8fafc;white-space:nowrap}}tbody tr:last-child td{{border-bottom:0}}td small{{display:block;color:var(--muted);margin-top:4px}}td code{{font-size:12px}}@media(max-width:768px){{header{{display:block}}header form{{margin-top:16px}}.counts,.metrics,.grid,.grid.endpoints{{grid-template-columns:1fr}}table{{min-width:820px}}}}
-    </style></head><body><main><header><div><strong>SJ SwitchSave</strong><h1>Service monitor</h1><span class=\"mode\">Running · 0.1.01</span><p>Environment observed at: {observed}</p><p class=\"support\">This page refreshes every 5 seconds.</p></div><div><form method=\"post\" action=\"/api/sync-now\"><input type=\"hidden\" name=\"csrf_token\" value=\"{html.escape(csrf_token)}\"><button type=\"submit\">Sync now</button></form><form method=\"post\" action=\"/api/rescan\" style=\"margin-top:8px\"><input type=\"hidden\" name=\"csrf_token\" value=\"{html.escape(csrf_token)}\"><button type=\"submit\">Run inventory</button></form></div></header>
+    </style></head><body><main><header><div><strong>SJ SwitchSave</strong><h1>Service monitor</h1><span class=\"mode\">Running · {__version__}</span><p>Environment observed at: {observed}</p><p class=\"support\">This page refreshes every 5 seconds.</p></div><div><form method=\"post\" action=\"/api/sync-now\"><input type=\"hidden\" name=\"csrf_token\" value=\"{html.escape(csrf_token)}\"><button type=\"submit\">Sync now</button></form><form method=\"post\" action=\"/api/rescan\" style=\"margin-top:8px\"><input type=\"hidden\" name=\"csrf_token\" value=\"{html.escape(csrf_token)}\"><button type=\"submit\">Run inventory</button></form></div></header>
     <h2>System status</h2><section class=\"grid\">{service_cards}</section><section class=\"metrics\">{metrics}</section>
     <h2>Sync settings</h2><section class=\"card\"><form method=\"post\" action=\"/api/settings\"><input type=\"hidden\" name=\"csrf_token\" value=\"{html.escape(csrf_token)}\"><label><input type=\"checkbox\" name=\"sync_enabled\" value=\"1\" {'checked' if worker['settings']['sync_enabled'] else ''}> Enable automatic sync</label><label style=\"margin-left:24px\">Sync interval (seconds) <input type=\"number\" name=\"file_interval_seconds\" min=\"15\" max=\"86400\" value=\"{worker['settings']['file_interval_seconds']}\"></label><button type=\"submit\" style=\"margin-left:16px\">Save settings</button><p class=\"support\">Each cycle reconciles the primary JKSV channel, AeroFoil and RomM APIs, and the Eden folder.</p></form></section>
     <h2>Environment and safety</h2>
@@ -888,6 +950,7 @@ def render_page(
     <h2>Storage mounts</h2><section class=\"grid\">{mount_cards}</section>
     <h2>Endpoint inventory</h2><section class=\"grid endpoints\">{endpoint_cards}</section>
     <h2>Central saves</h2>{game_list}
+    {render_endpoints(connection_endpoints())}
     <h2>Safety boundaries</h2><section class=\"boundary\"><ul><li>Central saves use immutable revisions; historical revisions are retained</li><li>Different content with similar timestamps becomes a conflict instead of being overwritten silently</li><li>Files must become stable before they are imported</li><li>The UI and database never display or store plaintext credentials</li></ul></section></main></body></html>"""
     return document.encode("utf-8")
 
@@ -924,48 +987,122 @@ class InventoryServer(ThreadingHTTPServer):
         self.started_monotonic = time.monotonic()
         self.scan_lock = threading.Lock()
         self.sync_lock = threading.Lock()
+        self.sync_requests: queue.Queue[str] = queue.Queue(maxsize=1)
         self.sync_wakeup = threading.Event()
         self.sync_stop = threading.Event()
+        self.sync_settings_changed = threading.Event()
+        self.switch_export_changed = threading.Event()
+        self.switch_export_watch = None
+        self.peanuts_native_watch = None
+        self.eden_watch = None
         self.sync_thread: threading.Thread | None = None
         self.last_scan_status = "idle"
         self.last_scan_started_at: str | None = None
         self.last_scan_completed_at: str | None = None
         self.last_scan_result: str | None = None
 
-    def _run_sync_once(self, trigger_kind: str) -> None:
+    def _run_sync_once(self, trigger_kind: str) -> bool:
         if not self.sync_lock.acquire(blocking=False):
-            return
+            return False
         try:
             from .sync import run_sync
 
             run_sync(self.config, trigger_kind)
         finally:
             self.sync_lock.release()
-
-    def request_sync(self, trigger_kind: str = "manual") -> bool:
-        if self.sync_lock.locked():
-            return False
-        threading.Thread(target=self._run_sync_once, args=(trigger_kind,), daemon=True).start()
         return True
 
+    def request_sync(self, trigger_kind: str = "manual") -> bool:
+        if self.config.sync_paused or self.sync_stop.is_set() or self.sync_lock.locked():
+            return False
+        try:
+            self.sync_requests.put_nowait(trigger_kind)
+        except queue.Full:
+            return False
+        self.sync_wakeup.set()
+        return True
+
+    def _notice_switch_export_change(self) -> None:
+        self.switch_export_changed.set()
+        self.sync_wakeup.set()
+
     def start_sync_worker(self) -> None:
-        if self.sync_thread:
+        if self.config.sync_paused or self.sync_thread:
             return
-        from .sync import ensure_sync_schema
+        from .sync import ensure_sync_schema, get_settings
 
         ensure_sync_schema(self.config)
+        if root := self.config.mounts.get("switch_exports"):
+            try:
+                from .switch_watch import watch_switch_exports
+
+                self.switch_export_watch = watch_switch_exports(root, self._notice_switch_export_change)
+                self._notice_switch_export_change()
+            except (ImportError, OSError) as exc:
+                print(json.dumps({"event": "switch_export_watch_unavailable", "error": str(exc)}),
+                      file=sys.stderr)
+
+        root = self.config.mounts.get("peanuts_native")
+        if root and self.config.peanuts_native_bindings:
+            try:
+                from .switch_watch import watch_switch_exports
+
+                self.peanuts_native_watch = watch_switch_exports(
+                    root, self._notice_switch_export_change,
+                    native_titles={title for title, _ in self.config.peanuts_native_bindings},
+                )
+                self._notice_switch_export_change()
+            except (ImportError, OSError) as exc:
+                print(json.dumps({"event": "peanuts_native_watch_unavailable", "error": str(exc)}),
+                      file=sys.stderr)
+        root = self.config.mounts.get("emulator")
+        if self.config.eden_enabled and root and root.is_dir():
+            try:
+                from .switch_watch import watch_switch_exports
+
+                self.eden_watch = watch_switch_exports(root, self._notice_switch_export_change, eden=True)
+            except (ImportError, OSError) as exc:
+                print(json.dumps({"event": "eden_watch_unavailable", "error": str(exc)}),
+                      file=sys.stderr)
 
         def worker() -> None:
             first = True
+            scheduled_at = time.monotonic()
+            switch_at = float("inf")
+            switch_checks = 0
             while not self.sync_stop.is_set():
-                from .sync import get_settings
-
-                settings = get_settings(self.config)
-                if settings["sync_enabled"]:
-                    self._run_sync_once("startup" if first else "scheduled")
-                first = False
-                self.sync_wakeup.wait(settings["file_interval_seconds"])
                 self.sync_wakeup.clear()
+                settings = get_settings(self.config)
+                now = time.monotonic()
+                try:
+                    requested = self.sync_requests.get_nowait()
+                except queue.Empty:
+                    requested = None
+                if requested:
+                    self._run_sync_once(requested)
+                    continue
+                if self.sync_settings_changed.is_set():
+                    self.sync_settings_changed.clear()
+                    scheduled_at = now
+                if self.switch_export_changed.is_set():
+                    self.switch_export_changed.clear()
+                    switch_checks = 2
+                    switch_at = now + SWITCH_EXPORT_SETTLE_SECONDS
+                if now >= scheduled_at:
+                    if settings["sync_enabled"]:
+                        self._run_sync_once("startup" if first else "scheduled")
+                    first = False
+                    scheduled_at = time.monotonic() + settings["file_interval_seconds"]
+                    continue
+                if now >= switch_at:
+                    if not settings["sync_enabled"]:
+                        switch_checks = 0
+                    elif self._run_sync_once("switch_export_event"):
+                        switch_checks -= 1
+                    switch_at = (time.monotonic() + SWITCH_EXPORT_SETTLE_SECONDS
+                                 if switch_checks else float("inf"))
+                    continue
+                self.sync_wakeup.wait(min(scheduled_at, switch_at) - now)
 
         self.sync_thread = threading.Thread(target=worker, name="sj-switchsave-sync", daemon=True)
         self.sync_thread.start()
@@ -973,8 +1110,12 @@ class InventoryServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         self.sync_stop.set()
         self.sync_wakeup.set()
+        for watcher in (self.switch_export_watch, self.peanuts_native_watch, self.eden_watch):
+            if watcher is not None:
+                watcher.stop()
+                watcher.join(timeout=5)
         if self.sync_thread and self.sync_thread is not threading.current_thread():
-            self.sync_thread.join(timeout=5)
+            self.sync_thread.join(timeout=30)
         super().server_close()
 
 
@@ -1017,8 +1158,10 @@ class InventoryHandler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:
+        from . import files
+
         if self.path == "/healthz":
-            body = b'{"status":"ok","version":"0.1.01"}'
+            body = json.dumps({"status": "ok", "version": __version__}).encode()
             self.send_response(HTTPStatus.OK)
             self._security_headers("application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -1027,7 +1170,15 @@ class InventoryHandler(BaseHTTPRequestHandler):
             return
         if not self._require_auth():
             return
-        if self.path == "/":
+        save_route = re.fullmatch(r"(/api)?/saves/([^/]+)/([^/]+)(?:/([^/]+)\.zip)?", self.path)
+        if save_route:
+            api, title, profile, revision = save_route.groups()
+            self._serve_save(bool(api), title, profile, revision)
+            return
+        if self.path == "/api/endpoints":
+            body = json.dumps({"items": files.connection_endpoints()}).encode()
+            content_type = "application/json; charset=utf-8"
+        elif self.path == "/":
             from .store import list_games
 
             inventory = load_latest_inventory(self.server.config)
@@ -1066,6 +1217,49 @@ class InventoryHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_save(self, api: bool, title: str, profile: str, revision: str | None) -> None:
+        from . import files
+
+        mounts = self.server.config.mounts
+        title, profile = urllib.parse.unquote(title), urllib.parse.unquote(profile)
+        if revision is None:
+            try:
+                history = files.revision_history(mounts["state"], mounts["common_switch"], title, profile)
+            except ValueError:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            if not history["revisions"]:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            payload = json.dumps(history).encode() if api else files.render_history(history)
+            self.send_response(HTTPStatus.OK)
+            self._security_headers("application/json" if api else "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        with tempfile.TemporaryFile() as output:
+            try:
+                filename = files.write_revision_zip(mounts["state"], mounts["common_switch"], title, profile, revision, output)
+            except (ValueError, FileNotFoundError):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            except OSError as exc:
+                if exc.errno != errno.ENOSPC:
+                    raise
+                self.send_error(HTTPStatus.INSUFFICIENT_STORAGE)
+                return
+            self.send_response(HTTPStatus.OK)
+            self._security_headers("application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(output.tell()))
+            self.end_headers()
+            output.seek(0)
+            try:
+                shutil.copyfileobj(output, self.wfile, 1024 * 1024)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def do_POST(self) -> None:
         if not self._require_auth():
             return
@@ -1083,6 +1277,9 @@ class InventoryHandler(BaseHTTPRequestHandler):
         supplied = form.get("csrf_token", [""])[0]
         if not hmac.compare_digest(supplied, self.server.csrf_token):
             self.send_error(HTTPStatus.FORBIDDEN)
+            return
+        if self.server.config.sync_paused:
+            self.send_error(HTTPStatus.CONFLICT, "The service is paused")
             return
         if self.path == "/api/sync-now":
             if not self.server.request_sync("manual"):
@@ -1111,6 +1308,7 @@ class InventoryHandler(BaseHTTPRequestHandler):
             except (ValueError, RuntimeError, OSError, sqlite3.DatabaseError):
                 self.send_error(HTTPStatus.BAD_REQUEST)
                 return
+            self.server.sync_settings_changed.set()
             self.server.sync_wakeup.set()
             self.send_response(HTTPStatus.SEE_OTHER)
             self.send_header("Location", "/")
@@ -1163,17 +1361,40 @@ def _inventory_command(config: Config, args: argparse.Namespace) -> int:
 
 
 def _serve_command(config: Config, args: argparse.Namespace) -> int:
+    from .dav import JKSVDAV
+    from .nxsync_dav import NXSyncDAV
+
     if not config.mounts["state"].is_dir():
         raise SystemExit("configured state mount is missing")
-    server = InventoryServer((args.host, args.port), config)
-    server.start_sync_worker()
-    print(json.dumps({"event": "listening", "host": args.host, "port": args.port, "mode": "synchronization"}))
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    cert = os.environ.get("SJ_SWITCHSAVE_WEB_TLS_CERT_FILE")
+    key = os.environ.get("SJ_SWITCHSAVE_WEB_TLS_KEY_FILE")
+    if bool(cert) != bool(key):
+        raise ValueError("dashboard TLS requires both a certificate and a key")
+    with ExitStack() as stack:
+        for channel, listener in (
+            ("jksv", JKSVDAV.from_environment(config.mounts.get("jksv"))),
+            ("nxsync", NXSyncDAV.from_environment(config.mounts.get("nxsync"))),
+        ):
+            if listener is not None:
+                stack.enter_context(listener)
+                print(json.dumps({"event": "dav_listening", "channel": channel, "port": listener.port}))
+        server = stack.enter_context(InventoryServer((args.host, args.port), config))
+        if cert and key:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.start_sync_worker()
+        print(json.dumps({"event": "listening", "host": args.host, "port": args.port, "mode": "synchronization"}))
+
+        def terminate(_signal, _frame):
+            raise KeyboardInterrupt
+
+        if threading.current_thread() is threading.main_thread():
+            stack.callback(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, terminate))
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
     return 0
 
 
@@ -1220,7 +1441,7 @@ def _jksv_golden_command(config: Config, args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sj-switchsave")
-    parser.add_argument("--version", action="version", version="0.1.01")
+    parser.add_argument("--version", action="version", version=__version__)
     subcommands = parser.add_subparsers(dest="command", required=True)
     inventory = subcommands.add_parser("inventory", help="run one read-only inventory")
     inventory.add_argument("--no-store", action="store_true", help="do not write even to the state database")

@@ -241,3 +241,25 @@ class StoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class HashDomainMigrationTests(StoreTests):
+    def test_migrated_domain_deduplicates_and_exports_without_rewriting_history(self):
+        from sj_switchsave.store import _connect, content_tree_hash
+        from sj_switchsave.sync import ensure_sync_schema
+        ensure_sync_schema(self.config)
+        connection = _connect(self.config)
+        with connection:
+            connection.execute("INSERT INTO service_state(key,value,updated_at) VALUES ('content_tree_hash_domain','gamevaultops-tree-v1','now')")
+        connection.close()
+        first = self.mounts['jksv'] / TITLE_ID / 'first.zip'
+        second = self.mounts['jksv'] / TITLE_ID / 'second.zip'
+        write_jksv_zip(first)
+        write_jksv_zip(second)
+        one = import_jksv_zip(self.config, first, 'main')
+        revision = self.mounts['common_switch'] / one['common']['relative_path']
+        manifest_before = (revision / 'manifest.json').read_bytes()
+        expected = content_tree_hash(revision / 'data', domain='gamevaultops-tree-v1')[0]
+        self.assertEqual(one['content_hash'], expected)
+        self.assertEqual(import_jksv_zip(self.config, second, 'main')['revision_id'], one['revision_id'])
+        export_jksv_zip(self.config, TITLE_ID, 'main', 'restore.zip')
+        self.assertEqual((revision / 'manifest.json').read_bytes(), manifest_before)
