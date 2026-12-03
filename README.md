@@ -4,28 +4,33 @@ Back up and sync Nintendo Switch saves between your console, emulators, and nati
 
 It keeps a history of your saves, so you can download an older copy if you need it. Saves for different players stay separate. If two devices change the same save, SJ SwitchSave keeps both copies and shows the conflict in the dashboard.
 
-## What you can connect
+## Choose a sync route for each device
 
-- **Syncthing** syncs saves both ways for Eden and supported native ports, including GU Native and Peanuts Native. Use a send-and-receive folder on your Docker host. SJ SwitchSave picks up changes from that folder and writes updates back for Syncthing to send to your devices.
-- **JKSV and NXSync** connect directly to the built-in WebDAV service for console backups and restores. JKSV supports backup folders and ZIP files. NXSync uses its own HTTPS endpoint.
-- **RomM and AeroFoil** are optional. Use RomM to sync with your library, or connect AeroFoil for CyberFoil save sync.
+A device can be a physical Nintendo Switch, an Android handheld or PC running a Switch emulator, or a device running a native port of a Switch game. Pick the route that can read and write the saves where you play.
+
+| Where you play | Which route to use | How you get the save back |
+| --- | --- | --- |
+| **Physical Switch with JKSV** | Upload a JKSV backup to the built-in WebDAV endpoint. | Open JKSV and restore the backup ZIP published for that game and user. |
+| **Physical Switch with NXSync** | Connect the supported NXSync client to its built-in HTTPS WebDAV endpoint. Seed the Switch user's profile with a JKSV backup first. | Use NXSync to restore the newer save when the client offers it. |
+| **Android emulator with RomM save sync** | Use a RomM client that supports save sync for that emulator and can access its save folder. For example, check [Argosy's emulator list](https://github.com/rommapp/argosy-launcher/wiki/Save-Sync#which-emulators-sync). Connect both the client and SJ SwitchSave to the same RomM account, game, and save slot. | Let the RomM client download the save before you start the game. |
+| **Android or PC emulator without RomM save sync** | Use Syncthing with a supported layout, such as Eden's save tree, or a portable export folder. The Syncthing client needs read and write access to the files. | Wait for Syncthing to finish before opening the game. Restore through the emulator if you shared an export folder. |
+| **Supported native port, such as GU Native or Peanuts Native** | Share its supported save layout with Syncthing. | Close the game before switching devices and wait for Syncthing to finish. |
+
+AeroFoil is also available as an optional route for CyberFoil save sync.
 
 ## How a save moves between devices
 
-Say you finish playing on an Android handheld and want to continue on another device:
-
-1. **Send the save.** Close the game so it finishes writing. Syncthing sends the files to the shared folder on your Docker host. A Switch can send a backup through JKSV or NXSync instead.
-2. **Store a version.** SJ SwitchSave matches the game and player. It waits for two matching checks of incoming Syncthing files and checks the identity and integrity of console backups. It keeps older versions and reuses an existing version when the contents match.
-3. **Send it to the next device.** When the new version becomes current, SJ SwitchSave can write it back to a paired folder, prepare a JKSV restore ZIP, or publish it through another enabled channel. Syncthing sends folder updates to its peers. On a Switch, use your backup client to restore the offered version.
-4. **Keep both copies when progress diverges.** Before writing back, SJ SwitchSave checks the receiving copy for changes. If both sides have different progress and the service cannot safely advance one from the other, it records a conflict and preserves both versions for review.
+A GU Native save can come in from an Android handheld over Syncthing, then go out through RomM to a second handheld running a compatible Switch emulator. You can also restore the same version on a physical Switch with JKSV once that game and user have a JKSV backup on the server. Progress can travel back along the same routes the next time you switch devices.
 
 ```text
-Save on device A → Shared folder or backup upload → Game and player match
-                                                        ↓
-Play on device B ← Sync download or restore ZIP ← Current save version
-                                                        ↓
-                                            Older versions stay in history
+Android native port ⇄ Syncthing ⇄ SJ SwitchSave save library ⇄ RomM ⇄ Android emulator
+                                              ⇅
+                                       JKSV or NXSync
+                                              ⇅
+                                       Physical Switch
 ```
+
+Devices can share progress when they use the same Switch Title ID, compatible save files, and the same player profile. SJ SwitchSave waits for two matching checks of incoming Syncthing files, keeps old versions, and checks the receiving copy before writing back. When it detects conflicting progress, it preserves both versions for review in the dashboard.
 
 ## Get started
 
