@@ -29,16 +29,17 @@ Play on device B ← Sync download or restore ZIP ← Current save version
 
 ## Get started
 
-You’ll need Docker and Docker Compose. From this checkout, copy the example configuration:
+You'll need Docker and Docker Compose. The [Docker Hub image](https://hub.docker.com/r/jisongkun/sj-switchsave) supports Linux amd64 and arm64. From this checkout, copy the example configuration:
 
 ```sh
 cp .env.example .env
 ```
 
-In `.env`, choose host folders for the central save library, JKSV, and Eden. Create those folders and make sure the container can write to them. Then start SJ SwitchSave:
+In `.env`, choose host folders for the central save library, JKSV, and Eden. Create those folders and make sure the container can write to them. Set `SJ_SWITCHSAVE_IMAGE=jisongkun/sj-switchsave:0.2.0`, then pull the image and start the service:
 
 ```sh
-docker compose up -d --build --wait
+docker compose pull app
+docker compose up -d --no-build --wait
 ```
 
 On the Docker host, open [the dashboard](http://127.0.0.1:8765). Follow the [client setup guide](docs/setup.md) for the sync method you use. Connect one device or send one backup to start.
