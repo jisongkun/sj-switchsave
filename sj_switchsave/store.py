@@ -387,13 +387,18 @@ def jksv_metadata_path(common: Path, relative: str) -> Path:
     return target
 
 
-def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> dict[str, Any]:
+def import_jksv_backup(
+    config: Config, backup_path: Path, profile_id: str, *, uploaded: bool = False
+) -> dict[str, Any]:
     if backup_path.is_symlink() or not (backup_path.is_file() or backup_path.is_dir()):
         raise ValueError("JKSV input must be a regular ZIP file or directory")
-    jksv_root = config.mounts["jksv"].resolve()
+    mount_id = "state" if uploaded else "jksv"
+    source_kind = "manual_upload" if uploaded else "jksv_file"
+    source_root = config.mounts[mount_id].resolve()
     source = backup_path.resolve()
-    if source != jksv_root and jksv_root not in source.parents:
-        raise ValueError("JKSV input is outside the configured jksv mount")
+    if source != source_root and source_root not in source.parents:
+        raise ValueError(f"JKSV input is outside the configured {mount_id} mount")
+    source_relative = source.relative_to(source_root).as_posix()
     parent_title = source.parent.name.upper()
     expected_title = parent_title if TITLE_ID_RE.fullmatch(parent_title) else None
     if source.is_file():
@@ -465,9 +470,9 @@ def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> di
                     "source_file_mtime_max": max_mtime,
                     "ingested_at": utc_now(),
                     "source": {
-                        "kind": "jksv_file",
-                        "mount_id": "jksv",
-                        "relative_path": source.relative_to(jksv_root).as_posix(),
+                        "kind": source_kind,
+                        "mount_id": mount_id,
+                        "relative_path": source_relative,
                         "source_name": source.name,
                         "source_format": source_format,
                     },
@@ -490,17 +495,18 @@ def import_jksv_backup(config: Config, backup_path: Path, profile_id: str) -> di
             with connection:
                 _bind_profile(connection, profile_id, metadata.account_uid, persist=True)
                 connection.execute(
-                    "INSERT OR IGNORE INTO revisions(revision_id, platform, title_id, profile_id, content_hash, source_time, source_time_kind, ingested_at, source_kind, source_mount_id, source_relative_path, common_relative_path, file_count, size_bytes) VALUES (?, 'switch', ?, ?, ?, ?, ?, ?, 'jksv_file', 'jksv', ?, ?, ?, ?)",
-                    (revision_id, title_id, profile_id, content_hash, manifest.get("source_time"), manifest["source_time_kind"], manifest["ingested_at"], source.relative_to(jksv_root).as_posix(), common_relative_path, manifest["payload"]["file_count"], manifest["payload"]["size_bytes"]),
+                    "INSERT OR IGNORE INTO revisions(revision_id, platform, title_id, profile_id, content_hash, source_time, source_time_kind, ingested_at, source_kind, source_mount_id, source_relative_path, common_relative_path, file_count, size_bytes) VALUES (?, 'switch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (revision_id, title_id, profile_id, content_hash, manifest.get("source_time"), manifest["source_time_kind"], manifest["ingested_at"], source_kind, mount_id, source_relative, common_relative_path, manifest["payload"]["file_count"], manifest["payload"]["size_bytes"]),
                 )
                 connection.execute(
                     "INSERT INTO metadata_templates(platform, title_id, profile_id, account_uid, common_relative_path, updated_at) VALUES ('switch', ?, ?, ?, ?, ?) ON CONFLICT(platform, title_id, profile_id) DO UPDATE SET account_uid=excluded.account_uid, common_relative_path=excluded.common_relative_path, updated_at=excluded.updated_at",
                     (title_id, profile_id, metadata.account_uid, template_relative, utc_now()),
                 )
-                connection.execute(
-                    "INSERT INTO replicas(platform, title_id, profile_id, endpoint, revision_id, mount_id, relative_path, state, observed_at) VALUES ('switch', ?, ?, 'jksv', ?, 'jksv', ?, 'observed', ?) ON CONFLICT(platform, title_id, profile_id, endpoint) DO UPDATE SET revision_id=excluded.revision_id, relative_path=excluded.relative_path, state=excluded.state, observed_at=excluded.observed_at",
-                    (title_id, profile_id, revision_id, source.relative_to(jksv_root).as_posix(), utc_now()),
-                )
+                if not uploaded:
+                    connection.execute(
+                        "INSERT INTO replicas(platform, title_id, profile_id, endpoint, revision_id, mount_id, relative_path, state, observed_at) VALUES ('switch', ?, ?, 'jksv', ?, 'jksv', ?, 'observed', ?) ON CONFLICT(platform, title_id, profile_id, endpoint) DO UPDATE SET revision_id=excluded.revision_id, relative_path=excluded.relative_path, state=excluded.state, observed_at=excluded.observed_at",
+                        (title_id, profile_id, revision_id, source_relative, utc_now()),
+                    )
             refs_root = common_root / title_id / profile_id / "refs"
             refs_root.mkdir(parents=True, exist_ok=True)
             head_path = refs_root / "head.json"

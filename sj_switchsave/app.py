@@ -56,6 +56,7 @@ DEFAULT_ROOTS = {
 SWITCH_EXPORT_SETTLE_SECONDS = 2.0
 MAX_WALK_ENTRIES = 20_000
 MAX_ROMM_RESPONSE = 8 * 1024 * 1024
+DEFAULT_WEB_UPLOAD_MAX_BYTES = 256 * 1024 * 1024
 
 
 def utc_now() -> str:
@@ -104,6 +105,7 @@ class Config:
     aerofoil_enabled: bool = True
     sync_paused: bool = False
     nxsync_device_ids: tuple[str, ...] = ("SWITCH-OLED",)
+    web_upload_max_bytes: int = DEFAULT_WEB_UPLOAD_MAX_BYTES
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -216,9 +218,16 @@ class Config:
             for value in devices
         ):
             raise ValueError("SJ_SWITCHSAVE_NXSYNC_DEVICE_IDS must contain unique safe console device IDs")
+        try:
+            upload_max = int(os.environ.get("SJ_SWITCHSAVE_WEB_UPLOAD_MAX_BYTES", DEFAULT_WEB_UPLOAD_MAX_BYTES))
+            if upload_max < 1:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("SJ_SWITCHSAVE_WEB_UPLOAD_MAX_BYTES must be a positive integer") from exc
         return cls(
             sync_paused=paused in {"1", "true", "yes"},
             nxsync_device_ids=devices,
+            web_upload_max_bytes=upload_max,
             peanuts_native_bindings=tuple(peanuts_bindings.items()),
             **flags,
             mounts=mounts,
@@ -987,6 +996,7 @@ class InventoryServer(ThreadingHTTPServer):
         self.started_monotonic = time.monotonic()
         self.scan_lock = threading.Lock()
         self.sync_lock = threading.Lock()
+        self.upload_lock = threading.Lock()
         self.sync_requests: queue.Queue[str] = queue.Queue(maxsize=1)
         self.sync_wakeup = threading.Event()
         self.sync_stop = threading.Event()
@@ -1150,11 +1160,13 @@ class InventoryHandler(BaseHTTPRequestHandler):
     def _require_auth(self) -> bool:
         if self._authenticated():
             return True
+        body = b"authentication required"
         self.send_response(HTTPStatus.UNAUTHORIZED)
         self.send_header("WWW-Authenticate", 'Basic realm="SJ SwitchSave", charset="UTF-8"')
         self._security_headers("text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write("authentication required".encode())
+        self.wfile.write(body)
         return False
 
     def do_GET(self) -> None:
@@ -1178,6 +1190,16 @@ class InventoryHandler(BaseHTTPRequestHandler):
         if self.path == "/api/endpoints":
             body = json.dumps({"items": files.connection_endpoints()}).encode()
             content_type = "application/json; charset=utf-8"
+        elif self.path == "/saves/upload":
+            from .upload import render_upload_page
+
+            body = render_upload_page(self.server.config, self.server.csrf_token)
+            content_type = "text/html; charset=utf-8"
+        elif self.path == "/saves/upload.js":
+            from .upload import UPLOAD_SCRIPT
+
+            body = UPLOAD_SCRIPT
+            content_type = "text/javascript; charset=utf-8"
         elif self.path == "/":
             from .store import list_games
 
@@ -1260,8 +1282,31 @@ class InventoryHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    def _serve_upload(self) -> None:
+        from .upload import UploadError, receive_upload
+
+        try:
+            items = receive_upload(self)
+            result = {"items": items}
+            status = HTTPStatus.OK if all(item["deduplicated"] for item in items) else HTTPStatus.CREATED
+        except UploadError as exc:
+            result = {"error": str(exc)}
+            status = exc.status
+        payload = json.dumps(result).encode()
+        self.send_response(status)
+        self._security_headers("application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_POST(self) -> None:
         if not self._require_auth():
+            return
+        if self.path == "/api/save-upload":
+            self._serve_upload()
             return
         if self.path not in {"/api/rescan", "/api/sync-now", "/api/settings"}:
             self.send_error(HTTPStatus.NOT_FOUND)

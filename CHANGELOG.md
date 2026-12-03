@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Adds browser uploads that identify JKSV backups, dashboard ZIPs and supported SD card or emulator save folders. New games can be imported directly into save history.
+- Documents bidirectional Syncthing folders on macOS and importing Apple device saves from iCloud Drive with Rclone.
+
 ## 0.2.0
 
 - Integrates GameVaultOps 0.1.06 Switch exports, Peanuts Native, NXSync revision handling and RomM Client API negotiation into the SJ SwitchSave worker.

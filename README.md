@@ -6,14 +6,15 @@ It keeps a history of your saves, so you can download an older copy if you need 
 
 ## Choose a sync route for each device
 
-A device can be a physical Nintendo Switch, an Android handheld or PC running a Switch emulator, or a device running a native port of a Switch game. Pick the route that can read and write the saves where you play.
+A device can be a physical Nintendo Switch, a phone, tablet, or computer running a Switch emulator, or a device running a native port of a Switch game. Pick the route that can access the saves where you play.
 
-| Where you play | Which route to use | How you get the save back |
+| Where you play | Which route to use | What happens next |
 | --- | --- | --- |
 | **Physical Switch with JKSV** | Upload a JKSV backup to the built-in WebDAV endpoint. | Open JKSV and restore the backup ZIP published for that game and user. |
 | **Physical Switch with NXSync** | Connect the supported NXSync client to its built-in HTTPS WebDAV endpoint. Seed the Switch user's profile with a JKSV backup first. | Use NXSync to restore the newer save when the client offers it. |
+| **iPhone, iPad, or Mac with saves in iCloud Drive** | Use [Rclone](https://rclone.org/iclouddrive/) to copy saves from your iCloud Drive folder into a host folder. Arrange the downloaded files in a supported import layout. | SJ SwitchSave imports the local copies into your save history. This route reads from iCloud Drive. |
 | **Android emulator with RomM save sync** | Use a RomM client that supports save sync for that emulator and can access its save folder. For example, check [Argosy's emulator list](https://github.com/rommapp/argosy-launcher/wiki/Save-Sync#which-emulators-sync). Connect both the client and SJ SwitchSave to the same RomM account, game, and save slot. | Let the RomM client download the save before you start the game. |
-| **Android or PC emulator without RomM save sync** | Use Syncthing with a supported layout, such as Eden's save tree, or a portable export folder. The Syncthing client needs read and write access to the files. | Wait for Syncthing to finish before opening the game. Restore through the emulator if you shared an export folder. |
+| **Android, Mac, or PC emulator without RomM save sync** | Set both ends of the Syncthing share to Send & Receive. Share a supported layout, such as Eden's save tree, or a portable export folder. | Wait for Syncthing to finish before opening the game. Restore through the emulator if you shared an export folder. |
 | **Supported native port, such as GU Native or Peanuts Native** | Share its supported save layout with Syncthing. | Close the game before switching devices and wait for Syncthing to finish. |
 
 AeroFoil is also available as an optional route for CyberFoil save sync.
@@ -50,6 +51,8 @@ docker compose up -d --no-build --wait
 On the Docker host, open [the dashboard](http://127.0.0.1:8765). Follow the [client setup guide](docs/setup.md) for the sync method you use. Connect one device or send one backup to start.
 
 Open **Revision history** for a game to see saved versions and download a ZIP. Use **Sync now** to check for changes immediately. Before switching devices, close the game and wait for your sync client to finish.
+
+To import a save from your browser, build this checkout locally and choose **Upload save** in the dashboard. Select a JKSV backup, a ZIP downloaded from SJ SwitchSave, or a supported SD card or emulator save folder. The service identifies the game and player automatically, including games you haven't added before. If the files don't contain enough information, the dashboard explains what to upload. See the [browser upload guide](docs/setup.md#upload-a-save-from-your-browser).
 
 ## What to set in `.env`
 

@@ -116,6 +116,7 @@ def main():
             "SJ_SWITCHSAVE_WEB_PASSWORD_FILE": "/run/secrets/dashboard",
             "SJ_SWITCHSAVE_SYNC_ENABLED": "false",
             "SJ_SWITCHSAVE_MIN_FREE_BYTES": 0,
+            "SJ_SWITCHSAVE_WEB_UPLOAD_MAX_BYTES": 4096,
         }
         env_file = root / "compose.env"
         compose = ["docker", "compose", "--project-directory", str(REPO), "--env-file", str(env_file), "-p", project]
@@ -140,6 +141,25 @@ def main():
             assert web_ready()
             offline(jksv)
             offline(nxsync)
+            status, _, page = request(web, "/saves/upload")
+            assert status == 200 and b'data-max-bytes="4096"' in page
+            token = re.search(rb'name="csrf_token" value="([^"]+)"', page)[1].decode()
+            upload_headers = {"Content-Type": "application/zip", "X-CSRF-Token": token}
+            assert request(web, "/api/save-upload", "POST", b"0" * 4097, upload_headers)[0] == 413
+            upload_archive = io.BytesIO()
+            with zipfile.ZipFile(upload_archive, "w") as archive:
+                archive.writestr("0100999988887777/save.dat", b"Browser fixture")
+            status, _, response = request(
+                web, "/api/save-upload",
+                "POST", upload_archive.getvalue(), upload_headers,
+            )
+            assert status == 201
+            uploaded, = json.loads(response)["items"]
+            assert uploaded["current"]
+            status, _, archive_data = request(web, uploaded["history_url"] + "/head.zip")
+            assert status == 200
+            with zipfile.ZipFile(io.BytesIO(archive_data)) as archive:
+                assert archive.read("save.dat") == b"Browser fixture"
             # A non-default internal DAV port verifies the same value is used by Docker and the listener.
             update(
                 SJ_SWITCHSAVE_JKSV_DAV_PORT=18766,

@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 from . import store
 
 NXSYNC_RELEASE = "https://github.com/Daedalus9/NXSync/releases/tag/v0.30.12-rc2"
+SAVE_ZIP_IDENTITY = b"SJ SwitchSave ZIP v1\n"
 
 
 def connection_endpoints() -> list[dict[str, str | None]]:
@@ -48,7 +49,7 @@ def render_endpoints(endpoints: list[dict[str, str | None]]) -> str:
     return (
         '<section class="card"><h2>File access</h2>'
         + configured
-        + '<p><a href="/api/endpoints">Endpoint details</a> · '
+        + '<p><a href="/saves/upload">Upload save</a> · <a href="/api/endpoints">Endpoint details</a> · '
         + f'<a href="{NXSYNC_RELEASE}">NXSync v0.30.12-rc2</a></p></section>'
     )
 
@@ -176,6 +177,7 @@ def write_revision_zip(state: Path, common: Path, title: str, profile: str, revi
     if payload.is_symlink():
         raise ValueError("Invalid payload path")
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.comment = SAVE_ZIP_IDENTITY + json.dumps({"title_id": title, "profile_id": profile}).encode()
         for item in sorted(payload.rglob("*")):
             if item.is_symlink() or not (item.is_file() or item.is_dir()):
                 raise ValueError("Invalid payload entry")

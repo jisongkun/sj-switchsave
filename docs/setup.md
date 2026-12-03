@@ -20,10 +20,26 @@ The dashboard shows configured public DAV addresses, current heads, revision lin
 | `GET /saves/<TITLE>/<PROFILE>` | Browser revision history |
 | `GET /api/saves/<TITLE>/<PROFILE>` | Revision ancestry and conflicts in JSON |
 | `GET /saves/<TITLE>/<PROFILE>/<REVISION>.zip` | Download an immutable revision, or use `head.zip` |
+| `GET /saves/upload` | Open the manual ZIP upload form |
+| `POST /api/save-upload` | Identify and import saves from a ZIP or folder and return history links |
 | `GET /api/inventory` and `GET /api/status` | Workspace, worker and service status |
 | `GET /healthz` | Application heartbeat |
 
 Dashboard authentication also covers file access and operator APIs. Use **Sync now** to request one cycle, or configure the periodic interval. A persisted dashboard setting takes precedence over the initial interval and enable defaults. Set `SJ_SWITCHSAVE_SYNC_PAUSED=true` to override automatic and manual reconciliation without changing saved settings. DAV listeners are controlled separately.
+
+## Upload a save from your browser
+
+For the upload feature, keep the local image name from `.env.example` and start this checkout with `docker compose up -d --build --wait`. Select **Upload save** under **File access**, then choose a ZIP or a save folder. The dashboard identifies the game and player for every recognized save and links to its history. A game can be imported before you add it to RomM or connect a device.
+
+- JKSV ZIPs and backup folders identify the game and player from their embedded metadata. Keep the hidden `.nx_save_meta.bin` file when copying a folder from the SD card.
+- ZIPs downloaded from this checkout carry a game and player identifier even after you rename them. Older dashboard ZIPs can be recognized by their original download filename.
+- For an emulator SD card, keep the original save layout when selecting or zipping the folder. Supported layouts include Eden's `save/account/<account>/<TITLE>/0` and `save/0000000000000000/<account>/<TITLE>`. The portable layout is `switch-exports/<TITLE>/<profile>/<game files>`. When selecting just a Title ID folder, the service also recognizes a profile subfolder already registered in the service. A save with just a Title ID uses the default profile.
+
+Files that lack a recognizable game or save layout show an error. Choose the actual backup or save folder from the SD card so the game and player information is included. A first upload for that game and player creates a current version. Later uploads add to history. Identical saves reuse the same version.
+
+Set `SJ_SWITCHSAVE_WEB_UPLOAD_MAX_BYTES` in `.env` to change the 256 MiB limit for the folder, the ZIP and its expanded save files. The dashboard shows the effective limit. Uploads are blocked while the service is paused.
+
+The upload form posts to `/api/save-upload`. Use `application/zip` for a raw ZIP body, with an optional URL-encoded original filename in `X-Save-Filename`. The browser sends a folder as `application/vnd.sj-switchsave.folder` with a four-byte big-endian index length, a UTF-8 JSON array of `[relative path, size in bytes]` pairs and the file bytes in index order. Both forms use dashboard authentication when configured, a `Content-Length` header, and the current form token from `GET /saves/upload` in `X-CSRF-Token`. The JSON response has an `items` list of game identities, versions and history links. HTTP 201 means at least one new version was created. HTTP 200 means all saves already existed.
 
 ## Connect your clients
 
@@ -56,9 +72,21 @@ For both listeners the allowed CIDR is evaluated against the TCP peer seen by th
 
 Point a Syncthing send/receive share to the host directory mounted for each channel. For Eden use `user/save/account/<account>/<TITLE>/0` or the existing legacy account layout. The first observed Eden account maps to the configured default logical profile. Additional account directories receive distinct profiles. Existing device and account mappings take precedence. The primary default should refer to the same player across clients. Set `SJ_SWITCHSAVE_EDEN_ENABLED=false` to disable Eden.
 
+On a Mac, add the emulator's writable save folder to Syncthing and share it with the Docker host's Syncthing peer. Set both peers' folders to **Send & Receive** so they can send your progress to the host and receive a newer save from the host. If the emulator uses a different layout, share a portable export folder and restore the downloaded save from within the emulator.
+
 On Android, check that Syncthing can open and update the emulator's actual save folder. If Android restricts access, check whether the emulator offers a user-accessible save location or an export folder. An emulator with a different layout can use the portable export folder described below if it can export compatible raw save files. A backup in an export folder may still need to be restored through the emulator.
 
 For portable native exports set `SJ_SWITCHSAVE_SWITCH_EXPORTS_ROOT=/mnt/saves/switch-exports` and arrange files as `<TITLE>/<logical-profile>/<game files>`. For Peanuts Native configure its dedicated root and `SJ_SWITCHSAVE_PEANUTS_NATIVE_BINDINGS` as comma-separated `TITLE:profile` entries. Keep native control files in place. In the Syncthing folder's ignore preferences, exclude `.gamevaultops-publish-*`, `.sj-switchsave-publish-*` and `.sj-switchsave-previous-*` so peer devices receive the active save paths. Close the game normally before uploading or restoring. Active save locks, unfinished transactions and conflict copies defer publication. These workspaces trigger event checks as well as periodic scans.
+
+### Import from iCloud Drive
+
+If an emulator or native port on your iPhone, iPad, or Mac puts its saves in iCloud Drive, configure an [Rclone iCloud Drive remote](https://rclone.org/iclouddrive/) and copy that folder to your Docker host. Run Rclone separately from SJ SwitchSave.
+
+```sh
+rclone copy "icloud:Your Save Folder" ./icloud-import
+```
+
+Use the downloaded files in an existing SJ SwitchSave workspace with the matching layout. For example, put compatible raw save files in the portable export layout `<TITLE>/<logical-profile>/<game files>`. The copy is a read-only operation on iCloud Drive.
 
 ### RomM and AeroFoil
 
