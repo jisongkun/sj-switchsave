@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from . import store
+from .titles import english_name
 
 NXSYNC_RELEASE = "https://github.com/Daedalus9/NXSync/releases/tag/v0.30.12-rc2"
 SAVE_ZIP_IDENTITY = b"SJ SwitchSave ZIP v1\n"
@@ -119,6 +120,7 @@ def revision_history(state: Path, common: Path, title: str, profile: str) -> dic
 
 def render_history(history: dict) -> bytes:
     title = html.escape(history["title_id"])
+    name = html.escape(english_name(history["title_id"]))
     profile = html.escape(history["profile_id"])
     path = identity_path(history["title_id"], history["profile_id"])
     rows = []
@@ -142,8 +144,8 @@ def render_history(history: dict) -> bytes:
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>Save history · {title}</title><main><a href="/">Dashboard</a>'
-        f'<h1>Save history</h1><p>{title} · {profile}</p>'
+        f'<title>Save history · {name}</title><main><a href="/">Dashboard</a>'
+        f'<h1>Save history</h1><p><strong>{name}</strong> · {title} · {profile}</p>'
         f'<p><a href="/api{path}">Revision and conflict data</a></p>'
         f'<h2>Revisions</h2><ul>{"".join(rows)}</ul>'
         f'<h2>Conflicts</h2>{"<ul>" + conflicts + "</ul>" if conflicts else "<p>No recorded conflicts</p>"}'

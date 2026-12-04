@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import __version__
+from .titles import english_name
 
 
 TITLE_ID_RE = re.compile(r"(?i)\b0100[0-9a-f]{12}\b")
@@ -898,13 +899,12 @@ def render_page(
         for item in monitor.get("romm_buffer", {}).get("items", [])
     }
     romm_inventory_available = monitor.get("romm_buffer", {}).get("status") == "available"
+
     def game_name(game: dict[str, Any]) -> str:
         mapped = monitor.get("romm_titles", {}).get(game["title_id"])
-        if mapped:
-            return str(mapped)
         relative = game.get("jksv", {}).get("relative_path") or ""
         parent = PurePosixPath(relative).parent.name if relative else ""
-        return parent if parent and not TITLE_ID_RE.fullmatch(parent.upper()) else "Name unavailable"
+        return english_name(game["title_id"], mapped, None if TITLE_ID_RE.fullmatch(parent) else parent)
 
     def aerofoil_status(game: dict[str, Any]) -> str:
         save_id = game.get("aerofoil", {}).get("save_id")

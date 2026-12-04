@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Displays English game names by Switch Title ID in the dashboard, revision history and upload results.
 - Adds browser uploads that identify JKSV backups, dashboard ZIPs and supported SD card or emulator save folders. New games can be imported directly into save history.
 - Documents bidirectional Syncthing folders on macOS and importing Apple device saves from iCloud Drive with Rclone.
 

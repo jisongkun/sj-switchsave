@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 from urllib.parse import unquote
 
 from . import files, store, sync
+from .titles import english_name
 
 if TYPE_CHECKING:
     from .app import Config, InventoryHandler
@@ -209,6 +210,7 @@ def _import_saves(config: Config, root: Path, saves: list[SaveInput]) -> list[di
             current = revision
         results.append({
             "title_id": title,
+            "game_name": english_name(title),
             "profile_id": profile,
             "revision_id": revision,
             "deduplicated": imported["deduplicated"],
@@ -365,7 +367,7 @@ form.addEventListener('submit', async (event) => {
             const entry = document.createElement('li');
             const link = document.createElement('a');
             link.href = save.history_url;
-            link.textContent = save.title_id + ' / ' + save.profile_id;
+            link.textContent = save.game_name + ' / ' + save.profile_id;
             entry.append(link, save.deduplicated ? ' - already in history' : ' - added to history');
             if (save.current) entry.append(' (current version)');
             results.append(entry);

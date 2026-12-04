@@ -24,5 +24,8 @@ sj-switchsave = "sj_switchsave.app:main"
 [tool.setuptools]
 packages = ["sj_switchsave"]
 
+[tool.setuptools.package-data]
+sj_switchsave = ["switch-titles-en.json.gz", "TITLEDB-LICENSE"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

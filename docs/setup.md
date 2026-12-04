@@ -27,6 +27,10 @@ The dashboard shows configured public DAV addresses, current heads, revision lin
 
 Dashboard authentication also covers file access and operator APIs. Use **Sync now** to request one cycle, or configure the periodic interval. A persisted dashboard setting takes precedence over the initial interval and enable defaults. Set `SJ_SWITCHSAVE_SYNC_PAUSED=true` to override automatic and manual reconciliation without changing saved settings. DAV listeners are controlled separately.
 
+The dashboard uses an offline English name catalogue indexed by Switch Title ID. Where there is no English name, it can display the Title ID. To add a regional release or a homebrew title, mount a JSON object such as `{"0100123412341234":"Example Game"}` and set `SJ_SWITCHSAVE_ENGLISH_TITLES_FILE` to the container path in `.env`. Restart the app after editing the file. Display names have no effect on RomM or save matching.
+
+The bundled catalogue uses the US and UK English files from [TitleDB at d424690](https://github.com/blawar/titledb/tree/d424690446eec6f4484209b9a1c067c7f7511398). To rebuild it, run `python scripts/update-english-titles.py /path/to/titledb`. The data's [MIT license](../sj_switchsave/TITLEDB-LICENSE) is included.
+
 ## Upload a save from your browser
 
 For the upload feature, keep the local image name from `.env.example` and start this checkout with `docker compose up -d --build --wait`. Select **Upload save** under **File access**, then choose a ZIP or a save folder. The dashboard identifies the game and player for every recognized save and links to its history. A game can be imported before you add it to RomM or connect a device.

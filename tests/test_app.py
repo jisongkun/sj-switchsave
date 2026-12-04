@@ -14,6 +14,7 @@ import unittest
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from sj_switchsave.app import (
     Config,
@@ -288,7 +289,18 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("<table>", page)
         self.assertIn("Game / profile", page)
         self.assertIn("0100123412341234", page)
-        self.assertIn("中文游戏名", page)
+        self.assertIn("Title 0100123412341234", page)
+        self.assertNotIn("中文游戏名", page)
+        zelda = {**game, "title_id": "01007EF00011E000"}
+        monitor["romm_titles"][zelda["title_id"]] = "塞尔达传说"
+        page = render_page(None, "csrf", games=[zelda], monitor=monitor).decode()
+        self.assertIn("Breath of the Wild", page)
+        self.assertNotIn("塞尔达传说", page)
+        aliases = self.mounts["state"] / "names.json"
+        aliases.write_text(json.dumps({game["title_id"]: "English Regional Release"}))
+        with patch.dict("os.environ", {"SJ_SWITCHSAVE_ENGLISH_TITLES_FILE": str(aliases)}):
+            page = render_page(None, "csrf", games=[game], monitor=monitor).decode()
+        self.assertIn("English Regional Release", page)
         self.assertNotIn('<section class="grid endpoints"><article class="card"><h3>0100123412341234', page)
 
 
