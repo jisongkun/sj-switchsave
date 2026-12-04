@@ -7,7 +7,7 @@ services:
       args:
         APP_UID: ${PUID:-1000}
         APP_GID: ${PGID:-1000}
-    image: ${SJ_SWITCHSAVE_IMAGE:-sj-switchsave:0.2.0}
+    image: ${SJ_SWITCHSAVE_IMAGE:-sj-switchsave:0.2.1}
     restart: unless-stopped
     init: true
     stop_grace_period: 45s

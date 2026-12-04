@@ -33,7 +33,7 @@ The bundled catalogue uses the US and UK English files from [TitleDB at d424690]
 
 ## Upload a save from your browser
 
-For the upload feature, keep the local image name from `.env.example` and start this checkout with `docker compose up -d --build --wait`. Select **Upload save** under **File access**, then choose a ZIP or a save folder. The dashboard identifies the game and player for every recognized save and links to its history. A game can be imported before you add it to RomM or connect a device.
+In SJ SwitchSave 0.2.1 or later, select **Upload save** under **File access**, then choose a ZIP or a save folder. The dashboard identifies the game and player for every recognized save and links to its history. A game can be imported before you add it to RomM or connect a device.
 
 - JKSV ZIPs and backup folders identify the game and player from their embedded metadata. Keep the hidden `.nx_save_meta.bin` file when copying a folder from the SD card.
 - ZIPs downloaded from this checkout carry a game and player identifier even after you rename them. Older dashboard ZIPs can be recognized by their original download filename.

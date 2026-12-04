@@ -15,7 +15,7 @@ The server baseline is GameVaultOps `0.1.06` at `0be599ebce19a19631b917998523166
 
 NXSync sends `OC-Checksum: SHA256:<digest>`, `OC-Total-Length` and `X-Hash: sha256`. The server calculates the hash of the staged data, refuses a mismatch before publishing the file and returns `X-Hash-SHA256` with 201 or 204. A 2xx status alone cannot satisfy this client. The revision written by the Switch is checked against the archive and against the previous accepted ancestry. Account UIDs come from actual JKSV metadata. Indices and SHA-256 validate identity and integrity within the authenticated workspace.
 
-## Browser imports in this checkout
+## Browser imports in 0.2.1
 
 Automated checks cover JKSV ZIP and copied-folder identity, uploads of multiple games in a supported emulator save tree, re-importing renamed dashboard downloads, duplicate files across repeated uploads, and rejection of unrecognized or oversized inputs. Chrome testing used disposable ZIPs and folders plus history navigation and download. The supported folder layouts are listed in the [setup guide](setup.md#upload-a-save-from-your-browser).
 

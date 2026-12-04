@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Displays English game names by Switch Title ID in the dashboard, revision history and upload results.
 - Adds browser uploads that identify JKSV backups, dashboard ZIPs and supported SD card or emulator save folders. New games can be imported directly into save history.

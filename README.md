@@ -41,7 +41,7 @@ You'll need Docker and Docker Compose. The [Docker Hub image](https://hub.docker
 cp .env.example .env
 ```
 
-In `.env`, choose host folders for the central save library, JKSV, and Eden. Create those folders and make sure the container can write to them. Set `SJ_SWITCHSAVE_IMAGE=jisongkun/sj-switchsave:0.2.0`, then pull the image and start the service:
+In `.env`, choose host folders for the central save library, JKSV, and Eden. Create those folders and make sure the container can write to them. Set `SJ_SWITCHSAVE_IMAGE=jisongkun/sj-switchsave:0.2.1`, then pull the image and start the service:
 
 ```sh
 docker compose pull app
@@ -52,7 +52,7 @@ On the Docker host, open [the dashboard](http://127.0.0.1:8765). Follow the [cli
 
 Open **Revision history** for a game to see saved versions and download a ZIP. Use **Sync now** to check for changes immediately. Before switching devices, close the game and wait for your sync client to finish.
 
-To import a save from your browser, build this checkout locally and choose **Upload save** in the dashboard. Select a JKSV backup, a ZIP downloaded from SJ SwitchSave, or a supported SD card or emulator save folder. The service identifies the game and player automatically, including games you haven't added before. If the files don't contain enough information, the dashboard explains what to upload. See the [browser upload guide](docs/setup.md#upload-a-save-from-your-browser).
+To import a save from your browser, choose **Upload save** in the dashboard. Select a JKSV backup, a ZIP downloaded from SJ SwitchSave, or a supported SD card or emulator save folder. The service identifies the game and player automatically, including games you haven't added before. If the files don't contain enough information, the dashboard explains what to upload. See the [browser upload guide](docs/setup.md#upload-a-save-from-your-browser).
 
 ## What to set in `.env`
 
